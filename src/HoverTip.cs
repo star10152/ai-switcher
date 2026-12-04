@@ -206,12 +206,14 @@ internal sealed class HoverTipPopup : Form
             {
                 var shadow = RectangleF.Inflate(body, spread * scale, spread * scale);
                 shadow.Offset(0, 2 * scale);
-                DockTheme.Fill(g, shadow, radius + spread * scale, Color.FromArgb(10 - spread, 25, 39, 61));
+                var color = DockTheme.TipShadow;
+                DockTheme.Fill(g, shadow, radius + spread * scale,
+                    Color.FromArgb((int)Math.Round(color.A * (10 - spread) / 10.0), color));
             }
 
             using var bubble = BubblePath(body, radius, arrowX, halfArrow, tipY);
-            using var fill = new SolidBrush(Color.FromArgb(246, 250, 252, 255));
-            using var border = new Pen(Color.FromArgb(215, 204, 216, 234), scale) { LineJoin = LineJoin.Round };
+            using var fill = new SolidBrush(DockTheme.TipFill);
+            using var border = new Pen(DockTheme.TipBorder, scale) { LineJoin = LineJoin.Round };
             g.FillPath(fill, bubble);
             g.DrawPath(border, bubble);
 

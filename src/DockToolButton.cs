@@ -22,12 +22,12 @@ internal sealed class DockToolButton(DockAction command) : DockControl
         var (_, pendingInk, pendingTint) = DockTheme.ActivityColors(Pending.Highest);
         int pendingCount = Pending.Count;
         var color = command == DockAction.Pending
-            ? pendingCount == 0 ? Color.FromArgb(139, 152, 169) : pendingInk
-            : Active ? DockTheme.Blue : Color.FromArgb(83, 101, 125);
+            ? pendingCount == 0 ? DockTheme.ToolInkIdle : pendingInk
+            : Active ? DockTheme.Blue : DockTheme.ToolInk;
         if (Active || Hovered || Pressed || pendingCount > 0)
             DockTheme.Fill(g, new RectangleF(0.75f, 2, w - 1.5f, h - 4), 9,
-                Pressed ? Color.FromArgb(224, 233, 250) : Active ? Color.FromArgb(226, 236, 255)
-                    : pendingCount > 0 ? pendingTint : Color.FromArgb(233, 238, 247));
+                Pressed ? DockTheme.ToolFillPressed : Active ? DockTheme.ToolFillActive
+                    : pendingCount > 0 ? pendingTint : DockTheme.ToolFillHover);
         g.TranslateTransform((w - 18) / 2, (h - 18) / 2);
         using var pen = new Pen(color, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
         DrawGlyph(g, pen);
@@ -111,7 +111,7 @@ internal sealed class DockToolButton(DockAction command) : DockControl
                 g.DrawEllipse(pen, 6.7f, 6.7f, 4.6f, 4.6f);
                 if (Active)
                 {
-                    using var cut = new Pen(Color.FromArgb(226, 236, 255), 3.9f);
+                    using var cut = new Pen(DockTheme.ToolFillActive, 3.9f);
                     g.DrawLine(cut, 3, 2, 15, 16);
                     Line(3, 2, 15, 16);
                 }

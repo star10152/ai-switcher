@@ -34,6 +34,7 @@ internal sealed class DockButton : DockControl
     private readonly Font _stateFont = new(DockTheme.FontName, 7.25f);
 
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)] public Bitmap? ProductIcon { get; set; }
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)] public bool IconIsDark { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)] public string Hint { get; set; } = "";
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)] public Color Accent { get; set; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)] public bool IsCurrent { get; set; }
@@ -63,18 +64,18 @@ internal sealed class DockButton : DockControl
             DockTheme.DrawGlow(g, card, radius, glow, pulse);
         else if (IsCurrent)
         {
-            DockTheme.Fill(g, new RectangleF(card.X, card.Y + 2.75f, card.Width, card.Height), radius, Color.FromArgb(12, 28, 49, 88));
-            DockTheme.Fill(g, new RectangleF(card.X, card.Y + 1.25f, card.Width, card.Height), radius, Color.FromArgb(20, 28, 49, 88));
+            DockTheme.Fill(g, new RectangleF(card.X, card.Y + 2.75f, card.Width, card.Height), radius, DockTheme.ShadowFar);
+            DockTheme.Fill(g, new RectangleF(card.X, card.Y + 1.25f, card.Width, card.Height), radius, DockTheme.ShadowNear);
         }
 
-        Color fill = IsCurrent ? Color.White : DropTarget ? Color.FromArgb(231, 240, 255)
-            : Pressed ? Color.FromArgb(228, 236, 249) : hasGlow ? tint
-            : Hovered ? Color.FromArgb(252, 253, 255) : Activity == ActivityState.Offline
-            ? Color.FromArgb(241, 244, 249) : Color.FromArgb(248, 250, 253);
+        Color fill = IsCurrent ? DockTheme.CardFillCurrent : DropTarget ? DockTheme.CardFillDrop
+            : Pressed ? DockTheme.CardFillPressed : hasGlow ? tint
+            : Hovered ? DockTheme.CardFillHover : Activity == ActivityState.Offline
+            ? DockTheme.CardFillOffline : DockTheme.CardFill;
         Color stroke = hasGlow ? Color.FromArgb((int)(170 + pulse * 47), glow)
             : DropTarget ? Color.FromArgb(205, Accent) : IsCurrent ? Color.FromArgb(95, Accent)
-            : Hovered ? Color.FromArgb(186, 200, 222) : Activity == ActivityState.Offline
-            ? Color.FromArgb(223, 229, 239) : Color.FromArgb(212, 221, 234);
+            : Hovered ? DockTheme.CardStrokeHover : Activity == ActivityState.Offline
+            ? DockTheme.CardStrokeOffline : DockTheme.CardStroke;
         DockTheme.Fill(g, card, radius, fill);
         using (var outline = DockTheme.Rounded(card, radius))
         using (var pen = new Pen(stroke, DropTarget ? 1.5f : hasGlow ? 1.25f : 1f))
@@ -105,6 +106,12 @@ internal sealed class DockButton : DockControl
         var icon = new Rectangle(start, center - iconSize / 2, iconSize, iconSize);
         if (ProductIcon != null)
         {
+            // 深色主题下，深色字标（ChatGPT、DeepSeek 等）会糊在深色卡片里，铺一块浅色底板保证可读。
+            if (DockTheme.Dark && IconIsDark && Activity != ActivityState.Offline)
+            {
+                DockTheme.Fill(g, new RectangleF(icon.X - 2.5f, icon.Y - 2.5f, icon.Width + 5, icon.Height + 5),
+                    iconSize * 0.32f, DockTheme.IconPlate);
+            }
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             if (Activity == ActivityState.Offline)
             {
@@ -117,7 +124,7 @@ internal sealed class DockButton : DockControl
 
         var name = new Rectangle(textLeft, center - Px(showCaption ? 15 : 8), textWidth, Px(17));
         TextRenderer.DrawText(g, Text, nameFont, name,
-            Activity == ActivityState.Offline ? Color.FromArgb(130, 143, 161) : DockTheme.Ink, TextFlags);
+            Activity == ActivityState.Offline ? DockTheme.OfflineInk : DockTheme.Ink, TextFlags);
 
         if (showCaption)
         {

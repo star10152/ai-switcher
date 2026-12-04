@@ -6,8 +6,12 @@ namespace AISwitcher;
 
 internal static class ProductIcons
 {
-    public static Bitmap Load(AppProfile app, string directory)
+    public static Bitmap Load(AppProfile app, string directory) => Load(app, directory, out _);
+
+    /// <param name="generated">返回的字标是否由程序生成（生成的字标自带底色，深色主题下不该再垫底板）。</param>
+    public static Bitmap Load(AppProfile app, string directory, out bool generated)
     {
+        generated = false;
         string custom = IconPath(directory, app.Id);
         var bitmap = TryLoad(() => new Bitmap(custom), File.Exists(custom));
         if (bitmap != null) return bitmap;
@@ -20,7 +24,11 @@ internal static class ProductIcons
         }
 
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream($"AISwitcher.Icons.{app.Id}.png");
-        if (stream == null) return Monogram(app);
+        if (stream == null)
+        {
+            generated = true;
+            return Monogram(app);
+        }
         using var embedded = new Bitmap(stream);
         return (Bitmap)embedded.Clone();
     }
@@ -64,6 +72,25 @@ internal static class ProductIcons
         string path = IconPath(directory, id);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         icon.Save(path, ImageFormat.Png);
+    }
+
+    /// <summary>图标是否为深色字标。深色主题下这类图标需要浅色底板才看得清。</summary>
+    public static bool IsDarkGlyph(Bitmap? icon)
+    {
+        if (icon == null) return false;
+        int dark = 0, opaque = 0;
+        for (int y = 0; y < icon.Height; y += 2)
+        {
+            for (int x = 0; x < icon.Width; x += 2)
+            {
+                Color pixel = icon.GetPixel(x, y);
+                if (pixel.A < 40) continue;
+                opaque++;
+                double luminance = (0.2126 * pixel.R + 0.7152 * pixel.G + 0.0722 * pixel.B) / 255.0 * pixel.A / 255.0;
+                if (luminance < 0.28) dark++;
+            }
+        }
+        return opaque > 0 && dark > opaque * 0.55;
     }
 
     private static string IconPath(string directory, string id) => Path.Combine(directory, "icons", id + ".png");

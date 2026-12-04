@@ -185,7 +185,7 @@ try {
     [void][SwitcherTestNative]::ShowWindowAsync([IntPtr]$aiWork.Handle,5)
     $aiNames = @('Antigravity','ChatGPT','Muse','Claude','DeepSeek')
     $aiProfiles = for ($aiI=0; $aiI -lt $aiIds.Count; $aiI++) { @{ Id=$aiIds[$aiI]; Name=$aiNames[$aiI]; ProcessName='AISwitcherFixtureAI'; Executable=$aiFixture; AppUserModelId=''; PreferredTitle=$aiFixtures[$aiI].Text } }
-    Write-Json $aiSettingsFile @{Version=2; AiHeightPercent=50; MonitorDevice=''; UseShiftModifier=$false; EnableMacroKeys=$true; Apps=$aiProfiles}
+    Write-Json $aiSettingsFile @{Version=2; AiHeightPercent=50; MonitorDevice=''; UseShiftModifier=$false; EnableMacroKeys=$true; Theme='light'; Apps=$aiProfiles}
     $aiAppProcess = Start-Process -FilePath $aiExe -ArgumentList @('--data-dir', ('"' + $aiData + '"')) -WindowStyle Hidden -PassThru
     Wait-Until { $aiS=Read-State; $aiS.ProcessId -eq $aiAppProcess.Id -and $aiS.ReservationVerified } 'appbar work-area reservation'
     $aiState = Read-State

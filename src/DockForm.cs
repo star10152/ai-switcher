@@ -37,7 +37,7 @@ internal sealed class DockForm : Form
     private bool _menuOpen;
     private bool _busy, _dialogOpen, _closing, _hidden, _cleanedUp;
     private string _lastMessage = "就绪";
-    private DateTime _messageUntil, _lastState;
+    private DateTime _messageUntil, _lastState, _themeCheckedAt;
     private int _completedCommands;
 
     public DockForm(SettingsStore store, string title)
@@ -45,6 +45,7 @@ internal sealed class DockForm : Form
         _store = store;
         _settings = store.Load();
         _store.Save(_settings);
+        DockTheme.Apply(DockTheme.Resolve(_settings.Theme));
         Text = title;
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -88,11 +89,48 @@ internal sealed class DockForm : Form
         };
 
         _monitor = SelectMonitor();
+        // 首次启动把选中的屏幕写进配置：显示器重排后切换条不会漂到别的屏。
+        if (string.IsNullOrEmpty(_settings.MonitorDevice))
+        {
+            _settings.MonitorDevice = _monitor.Device;
+            _store.Save(_settings);
+        }
         Location = new Point(_monitor.WorkArea.Left, _monitor.WorkArea.Bottom - BarHeight(_monitor));
 
         _poll.Tick += (_, _) => RefreshStatus();
         _positionTimer.Tick += (_, _) => { _positionTimer.Stop(); if (!_closing && !_hidden) { PositionBar(); RefreshStatus(); } };
         UpdateTooltips();
+        ApplyTheme();
+    }
+
+    /// <summary>按当前主题刷新所有自绘控件，并重新套用底板色。</summary>
+    private void ApplyTheme(bool? dark = null)
+    {
+        DockTheme.Apply(dark ?? DockTheme.Resolve(_settings.Theme));
+        BackColor = DockTheme.Fog;
+        _surface.BackColor = DockTheme.Fog;
+        foreach (var card in AppButtons)
+        {
+            card.BackColor = DockTheme.Fog;
+            card.Invalidate();
+        }
+        foreach (var button in _surface.ToolButtons.Values)
+        {
+            button.BackColor = DockTheme.Fog;
+            button.Invalidate();
+        }
+        _surface.Invalidate();
+        _tips.Hide();
+    }
+
+    /// <summary>跟随系统深浅色：定期读一次注册表，变化时立刻换配色。</summary>
+    private void SyncTheme()
+    {
+        if (_closing) return;
+        var now = DateTime.UtcNow;
+        if ((now - _themeCheckedAt).TotalMilliseconds < 1800) return;
+        _themeCheckedAt = now;
+        if (DockTheme.Resolve(_settings.Theme) != DockTheme.Dark) ApplyTheme();
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -179,8 +217,9 @@ internal sealed class DockForm : Form
 
     internal static MonitorInfo SelectMonitor(IReadOnlyList<MonitorInfo> monitors, string monitorDevice, SplitMode mode)
     {
+        // 竖屏优先，主屏也算：竖屏可能在左边，也可能被设成主屏。
         var dockMonitor = monitors.FirstOrDefault(m => m.Device == monitorDevice)
-            ?? monitors.Where(m => !m.Primary && m.Bounds.Height > m.Bounds.Width).OrderByDescending(m => m.Bounds.Right).FirstOrDefault()
+            ?? monitors.Where(m => m.Bounds.Height > m.Bounds.Width).OrderByDescending(m => m.Bounds.Right).FirstOrDefault()
             ?? monitors.Where(m => !m.Primary).OrderByDescending(m => m.Bounds.Right).FirstOrDefault()
             ?? monitors.First();
 
@@ -256,6 +295,7 @@ internal sealed class DockForm : Form
     private void RefreshStatus()
     {
         if (_closing) return;
+        SyncTheme();
         _windows = WindowCatalog.Enumerate();
         var foreground = Native.GetForegroundWindow();
         var working = _windows.FirstOrDefault(w => w.Handle == foreground);
@@ -711,6 +751,14 @@ internal sealed class DockForm : Form
             screens.DropDownItems.Add(item);
         }
         menu.Items.Add(screens);
+        var theme = new ToolStripMenuItem("配色");
+        foreach (var (value, label) in new[] { ("auto", "跟随系统"), ("light", "浅色"), ("dark", "深色") })
+        {
+            var item = new ToolStripMenuItem(label) { Checked = _settings.Theme == value };
+            item.Click += (_, _) => { _settings.Theme = value; _store.Save(_settings); ApplyTheme(); SetMessage("配色：" + label); WriteState(true); };
+            theme.DropDownItems.Add(item);
+        }
+        menu.Items.Add(theme);
         var height = new ToolStripMenuItem("AI 区域高度");
         foreach (int percent in new[] { 40, 50, 60, 70 })
         {
@@ -916,7 +964,7 @@ internal sealed class DockForm : Form
                 PendingCount = _surface.ToolButtons[DockAction.Pending].Pending.Count,
                 ReturnHandle = _returnWindow?.Handle.ToInt64() ?? 0,
                 LastMessage = _lastMessage, HotkeyFailures = _hotkeyFailures,
-                Theme = "light", AnimationTicks = _animationTicks,
+                Theme = DockTheme.Dark ? "dark" : "light", AnimationTicks = _animationTicks,
                 Windows = _settings.Apps.Select(app =>
                 {
                     var window = Resolve(app);

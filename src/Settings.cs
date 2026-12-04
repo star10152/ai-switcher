@@ -26,6 +26,8 @@ internal sealed class Settings
     public const string MuseAppId = "muse.ai-B8452CE7_e417885h3ma38!App";
     public int Version { get; set; } = CurrentVersion;
     public string MonitorDevice { get; set; } = "";
+    /// <summary>配色：auto 跟随系统，light / dark 强制。</summary>
+    public string Theme { get; set; } = "auto";
     public int AiHeightPercent { get; set; } = 50;
     public bool UseShiftModifier { get; set; }
     public bool EnableMacroKeys { get; set; }
@@ -46,6 +48,7 @@ internal sealed class Settings
     public void Validate()
     {
         AiHeightPercent = Math.Clamp(AiHeightPercent, 30, 80);
+        Theme = Theme switch { "light" => "light", "dark" => "dark", _ => "auto" };
         if (Version < CurrentVersion && Apps is { Count: 4 }
             && new HashSet<string?>(Apps.Select(app => app?.Id), StringComparer.OrdinalIgnoreCase)
                 .SetEquals(["chatgpt", "claude", "workbuddy", "deepseek"])) Apps = Defaults();

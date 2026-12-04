@@ -14,13 +14,27 @@ internal static class Program
     {
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
         string? customData = Argument(args, "--data-dir");
         string dataPath = Path.GetFullPath(customData ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AISwitcher"));
         string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(dataPath.ToUpperInvariant())))[..12];
         string windowTitle = customData == null ? ProductTitle : ProductTitle + " · " + hash;
 
         var store = new SettingsStore(dataPath);
+        // 让菜单和设置窗口跟随深/浅色（.NET 9 WinForms 配色模式）。
+        try
+        {
+            Application.SetColorMode(store.Load().Theme switch
+            {
+                "light" => SystemColorMode.Classic,
+                "dark" => SystemColorMode.Dark,
+                _ => SystemColorMode.System
+            });
+        }
+        catch (Exception ex)
+        {
+            store.Log("启用系统配色失败", ex);
+        }
+        Application.SetCompatibleTextRenderingDefault(false);
         string? command = Argument(args, "--command");
         if (command != null)
         {

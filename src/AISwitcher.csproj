@@ -17,6 +17,8 @@
     <SelfContained>false</SelfContained>
     <DebugType>embedded</DebugType>
     <RestoreIgnoreFailedSources>true</RestoreIgnoreFailedSources>
+    <!-- WFO5001: SystemColorMode 仍是 .NET 9 的实验性 WinForms API -->
+    <NoWarn>$(NoWarn);WFO5001</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AISwitcherFixtureAI" />
