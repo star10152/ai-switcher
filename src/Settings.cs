@@ -29,10 +29,16 @@ internal sealed class Settings
     public int AiHeightPercent { get; set; } = 50;
     public bool UseShiftModifier { get; set; }
     public bool EnableMacroKeys { get; set; }
+    public bool EnableSpotlight { get; set; } = true;
+    public bool EnableLeftScreenToast { get; set; } = true;
+    public string ThemeMode { get; set; } = "system";
     public bool ActivitySound { get; set; }
     public bool BroadcastAutoSend { get; set; } = true;
     public List<string>? BroadcastSlots { get; set; }
     public List<AppProfile> Apps { get; set; } = Defaults();
+    public List<string> ProjectRoots { get; set; } = DefaultProjectRoots();
+
+    private static List<string> DefaultProjectRoots() => [];
 
     public static List<AppProfile> Defaults() =>
     [
@@ -46,6 +52,10 @@ internal sealed class Settings
     public void Validate()
     {
         AiHeightPercent = Math.Clamp(AiHeightPercent, 30, 80);
+        ThemeMode = DockTheme.NormalizeMode(ThemeMode);
+        ProjectRoots = (ProjectRoots ?? DefaultProjectRoots()).Where(root => !string.IsNullOrWhiteSpace(root))
+            .Select(root => Path.TrimEndingDirectorySeparator(root.Trim())).Where(Path.IsPathFullyQualified)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (Version < CurrentVersion && Apps is { Count: 4 }
             && new HashSet<string?>(Apps.Select(app => app?.Id), StringComparer.OrdinalIgnoreCase)
                 .SetEquals(["chatgpt", "claude", "workbuddy", "deepseek"])) Apps = Defaults();

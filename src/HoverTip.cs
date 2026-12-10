@@ -13,6 +13,7 @@ internal sealed class HoverTipController : IDisposable
     private readonly HoverTipPopup _popup = new();
     private Control? _pending;
     private Control? _shownFor;
+    private string _shownText = "";
     private bool _disposed;
 
     public HoverTipController()
@@ -23,9 +24,8 @@ internal sealed class HoverTipController : IDisposable
             if (_disposed || _pending == null || _pending.IsDisposed || !_pending.Visible) return;
             if (_texts.TryGetValue(_pending, out var text) && text.Length > 0)
             {
-                _shownFor = _pending;
                 _autoHide.Stop();
-                _popup.ShowFor(_pending, text);
+                ShowFor(_pending, text);
             }
         };
         _autoHide.Tick += (_, _) => { _autoHide.Stop(); Hide(); };
@@ -46,7 +46,7 @@ internal sealed class HoverTipController : IDisposable
         if (_texts.TryGetValue(control, out var existing) && existing == text) return;
         _texts[control] = text;
         if (_shownFor == control && _popup.Visible && !control.IsDisposed)
-            _popup.ShowFor(control, text);
+            ShowFor(control, text);
     }
 
     public void ShowTemporary(Control anchor, string text, int durationMs = 2200)
@@ -54,11 +54,22 @@ internal sealed class HoverTipController : IDisposable
         if (_disposed || anchor.IsDisposed || !anchor.Visible || text.Length == 0) return;
         _delay.Stop();
         _pending = null;
-        _shownFor = anchor;
-        _popup.ShowFor(anchor, text);
+        ShowFor(anchor, text);
         _autoHide.Interval = Math.Max(400, durationMs);
         _autoHide.Stop();
         _autoHide.Start();
+    }
+
+    public void ApplyTheme()
+    {
+        if (_popup.Visible && _shownFor is { IsDisposed: false } anchor) _popup.ShowFor(anchor, _shownText);
+    }
+
+    private void ShowFor(Control control, string text)
+    {
+        _shownFor = control;
+        _shownText = text;
+        _popup.ShowFor(control, text);
     }
 
     public void Hide()
@@ -79,8 +90,7 @@ internal sealed class HoverTipController : IDisposable
         {
             if (_texts.TryGetValue(control, out var text) && text.Length > 0)
             {
-                _shownFor = control;
-                _popup.ShowFor(control, text);
+                ShowFor(control, text);
             }
             return;
         }
@@ -206,12 +216,12 @@ internal sealed class HoverTipPopup : Form
             {
                 var shadow = RectangleF.Inflate(body, spread * scale, spread * scale);
                 shadow.Offset(0, 2 * scale);
-                DockTheme.Fill(g, shadow, radius + spread * scale, Color.FromArgb(10 - spread, 25, 39, 61));
+                DockTheme.Fill(g, shadow, radius + spread * scale, Color.FromArgb(10 - spread, DockTheme.Tone(0x19273d, 0x070b14)));
             }
 
             using var bubble = BubblePath(body, radius, arrowX, halfArrow, tipY);
-            using var fill = new SolidBrush(Color.FromArgb(246, 250, 252, 255));
-            using var border = new Pen(Color.FromArgb(215, 204, 216, 234), scale) { LineJoin = LineJoin.Round };
+            using var fill = new SolidBrush(Color.FromArgb(246, DockTheme.Panel));
+            using var border = new Pen(Color.FromArgb(215, DockTheme.Border), scale) { LineJoin = LineJoin.Round };
             g.FillPath(fill, bubble);
             g.DrawPath(border, bubble);
 

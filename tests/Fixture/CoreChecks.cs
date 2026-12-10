@@ -1,6 +1,9 @@
 using AISwitcher;
+using System.Diagnostics;
 using System.Drawing.Imaging;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -13,8 +16,9 @@ internal sealed class CoreChecks
 {
     private readonly List<(bool Passed, string Description)> _results = [];
 
-    public static int Run(string output, string directory, string? preview)
+    public static int Run(string output, string directory, string? preview, string? spotlightPreview, string? darkPreview)
     {
+        DockTheme.Apply("light");
         var test = new CoreChecks();
         test.CheckConfiguration(directory);
         test.CheckActivity();
@@ -27,12 +31,26 @@ internal sealed class CoreChecks
         test.CheckDialogs();
         test.CheckHoverTip();
         test.CheckPlacement();
-        test.CheckRendering(directory, preview);
+        test.CheckRendering(directory, preview, darkPreview);
+        test.CheckSpotlight(directory);
+        test.CheckPinyinAndCalculator();
+        test.CheckWindowSearch(directory);
+        test.CheckSpotlightCommands();
+        test.CheckProjects(directory);
+        test.CheckSpotlightCommandRendering(spotlightPreview);
+        test.CheckToast();
+        test.CheckThemes(directory);
         File.WriteAllText(output, JsonSerializer.Serialize(test._results.Select(row => new { row.Passed, row.Description })));
         return test._results.All(row => row.Passed) ? 0 : 1;
     }
 
     private void Check(bool passed, string description) => _results.Add((passed, description));
+
+    private static void Pump(int duration)
+    {
+        long until = Environment.TickCount64 + duration;
+        do { Application.DoEvents(); Thread.Sleep(10); } while (Environment.TickCount64 < until);
+    }
 
     private void CheckConfiguration(string directory)
     {
@@ -44,6 +62,13 @@ internal sealed class CoreChecks
             AiHeightPercent = 60, EnableMacroKeys = true, UseShiftModifier = true
         });
         var migrated = store.Load();
+        Check(new Settings().EnableSpotlight
+            && JsonSerializer.Deserialize<Settings>("{\"Version\":2}", SettingsStore.JsonOptions)!.EnableSpotlight
+            && migrated.EnableSpotlight, "New and older settings enable Spotlight by default");
+        migrated.EnableSpotlight = false;
+        store.Save(migrated);
+        Check(!store.Load().EnableSpotlight && !migrated.WithSlots(defaults).EnableSpotlight,
+            "The Spotlight hotkey preference survives saving and changing slots");
         Check(migrated.Version == 2 && migrated.Apps.Select(app => app.Id).SequenceEqual(defaults.Select(app => app.Id)),
             "Migrates exactly four v1 slots to the current five slots");
         Check(migrated.MonitorDevice == "test-monitor" && migrated.AiHeightPercent == 60 && migrated.EnableMacroKeys
@@ -507,7 +532,555 @@ internal sealed class CoreChecks
     private static IEnumerable<Control> Children(Control control) =>
         control.Controls.Cast<Control>().SelectMany(child => Children(child).Prepend(child));
 
-    private void CheckRendering(string directory, string? preview)
+    private void CheckSpotlight(string directory)
+    {
+        var now = DateTimeOffset.UtcNow;
+        AppEntry[] candidates = [
+            new("VSCodium", AppSource.StartMenu), new("Visual Studio Code", AppSource.StartMenu),
+            new("Tool VSC", AppSource.StartMenu), new("Version Scope", AppSource.StartMenu),
+            new("DeepSeek Harness", AppSource.Slot), new("Antigravity", AppSource.Slot), new("Notepad", AppSource.Shell)
+        ];
+        var usage = new Dictionary<string, SpotlightUsage> { [candidates[3].Key] = new(500, now) };
+        Check(AppCatalog.Rank(candidates, "vSc", usage, now).SequenceEqual(candidates.Take(4))
+            && AppCatalog.MatchTier("DeepSeek Harness", "ds") == 3
+            && AppCatalog.MatchTier("Antigravity", "ag") == 1 && AppCatalog.MatchTier("Notepad", "np") == 1,
+            "Spotlight ranks prefix, initials, substring and subsequence matches in order");
+        Check(AppCatalog.Rank(candidates, "vs", usage, now)[1] == candidates[3]
+            && AppCatalog.Rank(candidates, "", usage, now).Length == 0
+            && AppCatalog.Rank(candidates, "", usage, now, true).SequenceEqual([candidates[3]]),
+            "Spotlight boosts frequent results within the same tier and expands recents only on request");
+
+        AppEntry[] entries = AppCatalog.Deduplicate([
+            new("ChatGPT", AppSource.Shell, AppId: "test.chat!App", ShellPath: "shell:AppsFolder\\test.chat!App"),
+            new("AI Chat Shortcut", AppSource.StartMenu, @"C:\Apps\Chat.exe", @"C:\Links\Chat.lnk", "TEST.CHAT!App"),
+            new("Chat Alternate", AppSource.Desktop, @"c:\apps\chat.exe"),
+            new("Chat GPT", AppSource.Slot, SlotId: "chat"),
+            new("Browser One", AppSource.Desktop, @"C:\Apps\Browser.exe", Arguments: "--app-id=one"),
+            new("Browser Two", AppSource.Desktop, @"C:\Apps\Browser.exe", Arguments: "--app-id=two"),
+            new("Uninstall Chat", AppSource.StartMenu), new("卸载 Browser", AppSource.Desktop),
+            new("Chat Help", AppSource.StartMenu), new("Setup Cleanup", AppSource.StartMenu, @"C:\Apps\unins001.exe")
+        ]);
+        Check(entries.Length == 3 && entries.Single(app => app.Name == "ChatGPT") is
+            { TargetPath: @"C:\Apps\Chat.exe", ShortcutPath: @"C:\Links\Chat.lnk", SlotId: "chat", Source: AppSource.Shell },
+            "Spotlight merges app IDs, executable paths and normalized names, keeping independent browser apps");
+        Check(entries.All(app => !AppCatalog.IsUtility(app.Name))
+            && new[] { "Uninstall A", "卸载测试", "工具使用说明", "readme", "手册 Help" }.All(AppCatalog.IsUtility),
+            "Spotlight excludes uninstall and documentation entries in both languages");
+
+        var chord = new SpotlightChord();
+        var open = SpotlightChord.Result.Open;
+        var pass = SpotlightChord.Result.Pass;
+        var consume = SpotlightChord.Result.Consume;
+        Check(chord.Update(Keys.LWin, true, true) == pass && chord.Update(Keys.Space, true, true) == open
+            && chord.Update(Keys.Space, true, true) == consume && chord.Update(Keys.LWin, false, false) == pass
+            && chord.Update(Keys.Space, false, false) == consume && chord.Update(Keys.Space, true, true) == pass,
+            "Spotlight consumes the initial chord, repeat and matching keyup even when Windows is released first");
+        chord = new SpotlightChord();
+        chord.Update(Keys.RWin, true, true);
+        chord.Update(Keys.RControlKey, true, true);
+        Check(chord.Update(Keys.Space, true, true) == pass && chord.Update(Keys.Space, false, true) == pass
+            && chord.Update(Keys.RControlKey, false, true) == pass && chord.Update(Keys.Space, true, false) == pass
+            && chord.Update(Keys.Space, false, true) == pass && chord.Update(Keys.Space, true, true) == open,
+            "Spotlight respects right Windows, extra modifiers and the disabled preference");
+
+        var shell = SpotlightShell.RunAsync(() => SpotlightShell.Apps(CancellationToken.None).ToArray()).GetAwaiter().GetResult();
+        Check(shell.Length > 0 && shell.Any(app => app.AppId.Length > 0 && app.Name.Length > 0),
+            "The real Windows AppsFolder returns display names and AppUserModel IDs through COM");
+        string executable = Environment.ProcessPath!;
+        var iconEntry = new AppEntry("Fixture", AppSource.Desktop, executable);
+        Check(SpotlightShell.RunAsync(() => SpotlightShell.LoadIcon(iconEntry, 48)).GetAwaiter().GetResult() is { Length: > 0 },
+            "Spotlight extracts a real executable icon on the Shell worker");
+        var systemApps = shell.Where(app => app.AppId.StartsWith("Microsoft.WindowsCalculator_", StringComparison.OrdinalIgnoreCase)
+            || app.AppId.StartsWith("Microsoft.WindowsNotepad_", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (systemApps.Length == 2)
+        {
+            var icons = SpotlightShell.RunAsync(() => systemApps.Select(app => SpotlightShell.LoadIcon(app, 48)).ToArray())
+                .GetAwaiter().GetResult();
+            Check(icons[0] is { Length: > 0 } first && icons[1] is { Length: > 0 } second && !first.SequenceEqual(second),
+                "Spotlight retains AppsFolder identities and extracts distinct icons for packaged applications");
+        }
+
+        var store = new SettingsStore(directory);
+        using (var catalog = new AppCatalog(store))
+        {
+            catalog.RecordLaunch(candidates[0]);
+            catalog.RecordLaunch(candidates[0]);
+            var persisted = JsonSerializer.Deserialize<Dictionary<string, SpotlightUsage>>(
+                File.ReadAllText(Path.Combine(directory, "spotlight-usage.json")), SettingsStore.JsonOptions);
+            Check(persisted?[candidates[0].Key].Count == 2, "Launching an app persists its UTF-8 use count");
+        }
+
+        var rows = Enumerable.Range(1, 11).Select(i => iconEntry with { Name = $"应用 {i:00} · A very long name for a result that must stay inside its row" }).ToArray();
+        AppEntry? launched = null;
+        using var spotlight = new SpotlightForm((query, recent) => recent || query.Length > 0 ? rows : [],
+            (app, _) => launched = app, (_, ex) => throw ex);
+        spotlight.ShowSearch();
+        var input = Children(spotlight).OfType<TextBox>().Single();
+        int Px(float n) => (int)Math.Round(n * spotlight.DeviceDpi / 96f);
+        bool Key(Keys key)
+        {
+            var msg = Message.Create(input.Handle, 0x100, (IntPtr)key, IntPtr.Zero);
+            return input.PreProcessMessage(ref msg);
+        }
+        void Pump()
+        {
+            var until = Environment.TickCount64 + 300;
+            while (Environment.TickCount64 < until) { Application.DoEvents(); Thread.Sleep(10); }
+        }
+        var work = Screen.FromPoint(Cursor.Position).WorkingArea;
+        var expectedBar = new Size(Math.Min(Px(640), work.Width - Px(12)), Px(60));
+        Check(spotlight.ClientSize == expectedBar && spotlight.Region == null
+            && spotlight.ClientRectangle.Contains(input.Bounds) && input.AccessibleName == "Spotlight 搜索",
+            $"Spotlight opens as a 640 by 60 DPI-scaled search bar with no Region clipping ({spotlight.ClientSize}; expected {expectedBar})");
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            Check(Native.DwmGetWindowAttributeInt(spotlight.Handle, Native.DWMWA_WINDOW_CORNER_PREFERENCE,
+                out int corner, sizeof(int)) == 0 && corner == Native.DWMWCP_ROUND,
+                "Spotlight requests native Windows 11 rounded corners");
+        bool expanded = Key(Keys.Down);
+        Pump();
+        int expectedRows = Math.Clamp((work.Bottom - spotlight.Top - Px(60) - 1 - Px(32) - Px(4)) / Px(48), 1, 8);
+        Check(expanded && spotlight.ClientSize.Height == Px(60) + 1 + expectedRows * Px(48) + Px(32)
+            && work.Contains(spotlight.Bounds), "Down expands recents, capped at eight complete rows within the work area");
+        using var image = Render(spotlight);
+        Check(image.GetPixel(Px(12), Px(60) + Px(24)).ToArgb()
+            != image.GetPixel(Px(12), Px(60) + Px(72)).ToArgb(),
+            "Spotlight draws a selection capsule distinct from the adjacent result");
+        for (int i = 0; i < 9; i++) Key(Keys.Down);
+        Check(Key(Keys.Enter) && !spotlight.Visible && launched == rows[9],
+            "The keyboard scrolls beyond the visible rows and opens the selected app");
+        spotlight.ShowSearch();
+        input.Text = "app";
+        Pump();
+        Check(Key(Keys.Escape) && !spotlight.Visible, "Escape hides Spotlight");
+
+    }
+
+    private void CheckPinyinAndCalculator()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var encoding = Encoding.GetEncoding(936);
+        var levelOne = new StringBuilder();
+        for (int row = 0xb0; row <= 0xd7; row++)
+            for (int col = 0xa1; col <= (row == 0xd7 ? 0xf9 : 0xfe); col++)
+                levelOne.Append(encoding.GetString([(byte)row, (byte)col]));
+        var keys = PinyinIndex.Keys(levelOne.ToString());
+        Check(keys.Initials.Length == 3755 && keys.Initials.All(char.IsAsciiLetter) && keys.Full.All(char.IsAsciiLetter),
+            "Every one of the 3755 GB2312 Level-1 characters has a full pinyin reading and an initial");
+
+        AppEntry[] apps = [new("微信", AppSource.Desktop), new("计算器", AppSource.Shell), new("网易云音乐", AppSource.Desktop),
+            new("截图工具", AppSource.Shell), new("设置", AppSource.Shell), new("Visual Studio 计算器", AppSource.Desktop),
+            new("微软拼音 DevTools", AppSource.Desktop), new("360 安全卫士", AppSource.Desktop)];
+        foreach (var (query, title) in new[] { ("wx", "微信"), ("jsq", "计算器"), ("wyy", "网易云音乐"), ("jt", "截图工具"),
+            ("sz", "设置"), ("weixin", "微信"), ("wangyiyunyinyue", "网易云音乐"), ("vsjsq", "Visual Studio 计算器"),
+            ("微软pydev", "微软拼音 DevTools"), ("360", "360 安全卫士") })
+            Check(AppCatalog.Rank(apps, query, null, DateTimeOffset.UtcNow).FirstOrDefault()?.Name == title,
+                $"Spotlight ranks {title} first for {query}");
+
+        foreach (var (input, expected) in new[] { ("1280*0.85", "1088"), ("365/12", "30.4166666666667"), ("2^10", "1024"),
+            ("(100+25)*4", "500"), ("sqrt(144)", "12"), ("（１２＋６）×３÷２－２", "25"), ("7 % 4 + .5", "3.5"),
+            ("2^3^2", "512"), ("-2^2+2^-2", "-3.75"), ("--2 + +3", "5"), ("abs(-5)+round(2.5)+floor(1.8)+ceil(1.1)", "11"),
+            ("sin(pi/2)+cos(0)+tan(0)+log(100)+ln(e)", "5") })
+            Check(SpotlightCalculator.TryEvaluate(input, out string value) && value == expected, $"Calculator evaluates {input} to {expected}");
+        Check(new[] { "360", "-360", "+360", "(360)", "３６０", "3.60", "pi", "2**5", "2 +", "sqrt(-1)", "1/0", "0%0", "1e3",
+            "log(0)", "2^1024", "sin(0)foo", "round(1, 2)", "1+\ud800", new string('(', 260) }.All(input =>
+                !SpotlightCalculator.TryEvaluate(input, out string value) && value.Length == 0),
+            "Calculator leaves bare numbers and invalid, nonfinite or oversized expressions in search without a result");
+    }
+
+    private void CheckWindowSearch(string directory)
+    {
+        string state = Path.Combine(directory, "catalog-windows.json");
+        File.Delete(state);
+        var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false };
+        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(CoreChecks).Assembly.Location);
+        start.ArgumentList.Add("catalog");
+        start.ArgumentList.Add(state);
+        using var process = Process.Start(start)!;
+        long[] handles = [];
+        try
+        {
+            long until = Environment.TickCount64 + 5000;
+            while (!File.Exists(state) && !process.HasExited && Environment.TickCount64 < until) Pump(30);
+            if (File.Exists(state)) handles = JsonSerializer.Deserialize<long[]>(File.ReadAllText(state)) ?? [];
+            var windows = WindowCatalog.Enumerate();
+            var matches = windows.Where(window => window.ProcessId == process.Id).ToArray();
+            Check(handles.Length == 6 && matches.Select(window => window.Handle.ToInt64()).Order()
+                .SequenceEqual(handles.Take(2).Order()) && windows.All(window => window.ProcessId != Environment.ProcessId),
+                "The actual window catalog includes visible and minimized apps and excludes self, tools, owned, hidden and untitled windows");
+            if (matches.Length != 2) return;
+
+            var rows = AppCatalog.OpenWindows(matches);
+            var now = DateTimeOffset.UtcNow;
+            AppEntry[] apps = [.. rows, new("微信", AppSource.Desktop)];
+            var wechat = rows.Single(app => app.Name.StartsWith("微信", StringComparison.Ordinal));
+            var calculator = rows.Single(app => app.Name.StartsWith("计算器", StringComparison.Ordinal));
+            Check(AppCatalog.Rank(apps, "wx", null, now).FirstOrDefault() == wechat
+                && AppCatalog.Rank(apps, "jisuanqi", null, now).FirstOrDefault() == calculator
+                && AppCatalog.Rank(rows, "aiswfixture", null, now).Length == 2 && wechat.Label.StartsWith("窗口 · "),
+                "Open windows match pinyin and fuzzy process names and are preferred over launching an equally relevant app");
+            var icon = SpotlightShell.RunAsync(() => SpotlightShell.LoadIcon(wechat, 48)).GetAwaiter().GetResult();
+            Check(icon is { Length: > 0 }, "Window rows obtain a real icon through their HWND");
+
+            WindowInfo? opened = null;
+            string? copied = null;
+            bool competingRow = false;
+            using var spotlight = new SpotlightForm((query, _) => competingRow ? [wechat] : AppCatalog.Rank(apps, query, null, now),
+                (app, _) => opened = app.Window, (_, ex) => throw ex, value => copied = value);
+            DockTheme.Apply("dark");
+            try
+            {
+                spotlight.ShowSearch();
+                var input = Children(spotlight).OfType<TextBox>().Single();
+                bool Enter()
+                {
+                    var msg = Message.Create(input.Handle, 0x100, (IntPtr)Keys.Enter, IntPtr.Zero);
+                    return input.PreProcessMessage(ref msg);
+                }
+                input.Text = "wx";
+                Pump(350);
+                using var windowImage = Render(spotlight);
+                Check(input.BackColor == DockTheme.Panel && windowImage.GetPixel(4, windowImage.Height / 2).ToArgb() == DockTheme.Panel.ToArgb(),
+                    "Dark Spotlight paints the input and results canvas with its dark palette");
+                Check(Enter() && opened == wechat.Window && !spotlight.Visible, "Selecting a window row dispatches its HWND and hides Spotlight");
+                var minimized = calculator.Window!;
+                bool wasMinimized = Native.IsIconic(minimized.Handle);
+                _ = AwaitUi(WindowMover.Activate(minimized));
+                Check(wasMinimized && !Native.IsIconic(minimized.Handle), "The native window activation path restores a minimized app");
+
+                spotlight.ShowSearch();
+                input.Text = "1280*0.85";
+                Pump(220);
+                competingRow = true;
+                spotlight.RefreshCatalog();
+                var originalClipboard = Clipboard.GetDataObject();
+                try
+                {
+                    Check(Enter() && copied == "1088" && Clipboard.GetText() == "1088" && !spotlight.Visible,
+                        "The first Spotlight row copies only the computed number and hides the form");
+                }
+                finally
+                {
+                    if (copied != null && Clipboard.GetText() == copied)
+                    {
+                        if (originalClipboard == null) Clipboard.Clear();
+                        else Clipboard.SetDataObject(originalClipboard, true);
+                    }
+                }
+            }
+            finally { DockTheme.Apply("light"); }
+        }
+        finally
+        {
+            if (!process.HasExited && handles.Length > 0) Native.PostMessage(new IntPtr(handles[0]), 0x10, IntPtr.Zero, IntPtr.Zero);
+            if (!process.WaitForExit(2000)) { process.Kill(); process.WaitForExit(); }
+            File.Delete(state);
+        }
+    }
+
+    private void CheckSpotlightCommands()
+    {
+        const string query = "潮汐 & C# +/?";
+        const string encoded = "%E6%BD%AE%E6%B1%90%20%26%20C%23%20%2B%2F%3F";
+        foreach (var (prefix, title, url) in new[]
+        {
+            ("G", "Google 搜索", "https://www.google.com/search?q="),
+            ("gH", "GitHub 搜索", "https://github.com/search?q="),
+            ("BD", "百度搜索", "https://www.baidu.com/s?wd=")
+        })
+        {
+            Check(SpotlightCommands.Parse(prefix + "  " + query + "  ") is { IsWeb: true } result
+                && result.Title == title + "：" + query && result.Value == url + encoded && result.Label == "↵ 浏览器打开",
+                $"{title} encodes Unicode, whitespace and reserved characters in the search URL");
+        }
+        Check(new[] { "", "g", "G ", "gh", "GH  ", "bd", "bd \t", "github", "google chrome", "g\tcode",
+            "git hub", "locksmith", "sleep timer", "ipconfig", "env editor", "hostess", "settings backup", "环境" }
+            .All(input => SpotlightCommands.Parse(input) == null),
+            "Only a web prefix followed by a space and a query, or a complete command alias, triggers a command");
+
+        foreach (var (action, names) in new (SpotlightAction, string[])[]
+        {
+            (SpotlightAction.Lock, ["LOCK", "锁屏", "sp", "suoping"]),
+            (SpotlightAction.Sleep, ["sleep", "睡眠", "休眠", "xm", "shuimian", "xiumian", "sm"]),
+            (SpotlightAction.Ip, ["IP", "本机ip", "ip地址", "benjiip", "bjip", "ipdizhi", "ipdz"]),
+            (SpotlightAction.EnvironmentVariables, ["env", "环境变量", "hjbl", "huanjingbianliang"]),
+            (SpotlightAction.Hosts, ["hosts", "host"]),
+            (SpotlightAction.Settings, ["settings", "set", "系统设置", "xtsz", "xitongshezhi"])
+        })
+        {
+            Check(names.All(name => SpotlightCommands.Parse(" " + name + " ", () => "192.168.1.42")?.Action == action),
+                $"{action} matches the command, aliases and supported pinyin");
+        }
+        int reads = 0;
+        string? ReadIp() => ++reads == 1 ? "192.168.1.42" : null;
+        Check(SpotlightCommands.Parse("ip", ReadIp) is { Title: "本机 IP：192.168.1.42", Label: "↵ 复制 IP", Value: "192.168.1.42" }
+            && SpotlightCommands.Parse("本机ip", ReadIp) is { Title: "本机 IP：暂无可用 IPv4", CanCopyIp: false }
+            && reads == 2, "The IP row reads the current address on each match and handles an offline machine");
+        string live = SpotlightCommands.Parse("ip")!.Value;
+        Check(live.Length == 0 || System.Net.IPAddress.TryParse(live, out var address)
+            && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(address),
+            "The native network lookup returns a usable IPv4 or an empty result");
+    }
+
+    private void CheckProjects(string directory)
+    {
+        string root = Path.Combine(directory, "工作空间");
+        string otherRoot = Path.Combine(directory, "其他工作空间");
+        var names = new[] { "潮汐反演", "Alpha Project", "Alpine Data" };
+        foreach (string name in names.Concat([".git", "node_modules", "BIN", "obj", "$RECYCLE.BIN", "隐藏目录"]))
+            Directory.CreateDirectory(Path.Combine(root, name));
+        Directory.CreateDirectory(Path.Combine(root, names[0], "二级目录"));
+        Directory.CreateDirectory(Path.Combine(otherRoot, names[0]));
+        string hidden = Path.Combine(root, "隐藏目录");
+        File.SetAttributes(hidden, File.GetAttributes(hidden) | FileAttributes.Hidden);
+
+        var store = new SettingsStore(Path.Combine(directory, "project-settings"));
+        Check(store.Load().ProjectRoots.Count == 0
+            && JsonSerializer.Deserialize<Settings>("{}", SettingsStore.JsonOptions)!.ProjectRoots.Count == 0,
+            "New and older settings initialize with no preset work roots");
+        store.Save(new Settings { ProjectRoots = [root + Path.DirectorySeparatorChar, otherRoot, root.ToUpperInvariant()] });
+        var settings = store.Load();
+        Check(settings.ProjectRoots.SequenceEqual([root, otherRoot]) && settings.WithSlots(Settings.Defaults()).ProjectRoots.SequenceEqual(settings.ProjectRoots)
+            && File.ReadAllText(store.SettingsPath, Encoding.UTF8).Contains("工作空间"),
+            "Project roots round-trip in UTF-8, deduplicate and survive slot changes");
+
+        var projects = ProjectCatalog.Scan(settings.ProjectRoots, CancellationToken.None, (_, ex) => throw ex);
+        Check(projects.Select(project => project.Name).Order().SequenceEqual(names.Append(names[0]).Order())
+            && projects.Select(project => project.Key).Distinct(StringComparer.OrdinalIgnoreCase).Count() == projects.Length
+            && projects.All(project => project.Source == AppSource.Project && project.Label == "工作目录"),
+            "The project scan indexes only visible first-level folders and keeps same-named projects in different roots");
+        var now = DateTimeOffset.UtcNow;
+        Check(new[] { "chaoxifanyan", "cxfy", "潮汐" }.All(query => AppCatalog.Rank(projects, query, null, now)[0].Name == names[0])
+            && new[] { "ap", "apj" }.All(query => AppCatalog.Rank(projects, query, null, now)[0].Name == names[1]),
+            "Project names use the existing Chinese, pinyin, English initials and fuzzy ranking");
+        var alpha = projects.Single(project => project.Name == names[1]);
+        var app = new AppEntry(alpha.Name, AppSource.StartMenu);
+        var usage = new Dictionary<string, SpotlightUsage> { [app.Key] = new(2, now.AddDays(-1)), [alpha.Key] = new(8, now) };
+        Check(AppCatalog.Rank([app, .. projects], alpha.Name, usage, now)[0] == alpha
+            && AppCatalog.Rank([app, .. projects], "", usage, now, recent: true).SequenceEqual([alpha, app]),
+            "Projects and apps share usage ranking and recents while retaining separate identities");
+        using var catalog = new AppCatalog(store);
+        Check(AwaitUi(catalog.RefreshAsync([], settings.ProjectRoots)) && catalog.Search("chaoxifanyan", false)
+            .Count(project => project.Source == AppSource.Project) == 2, "The background Spotlight refresh includes both configured roots");
+        catalog.RecordLaunch(alpha);
+        using var reloaded = new AppCatalog(store);
+        Check(AwaitUi(reloaded.RefreshAsync([], settings.ProjectRoots)) && reloaded.Search("", true).SequenceEqual([alpha]),
+            "A project launch is persisted and restored as a recent result");
+        settings.ProjectRoots.Clear();
+        store.Save(settings);
+        Check(store.Load().ProjectRoots.Count == 0 && AwaitUi(reloaded.RefreshAsync([], settings.ProjectRoots))
+            && reloaded.Search("", true).Count == 0, "An explicit empty root list survives reload and refresh removes stale projects");
+
+        string path = Path.Combine(root, "O'Brien 的 ‘计划’ & 数据");
+        var terminal = ProjectCatalog.TerminalStart(path, useWindowsTerminal: true);
+        var powershell = ProjectCatalog.TerminalStart(path, useWindowsTerminal: false);
+        Check(terminal.FileName == "wt.exe" && terminal.UseShellExecute && terminal.ArgumentList.SequenceEqual(["-d", path]),
+            "Windows Terminal receives the project directory as a single argument");
+        Check(powershell.FileName == "powershell.exe" && powershell.UseShellExecute && powershell.ArgumentList.SequenceEqual(
+            ["-NoExit", "-Command", "Set-Location -LiteralPath '" + Path.Combine(root, "O''Brien 的 ‘‘计划’’ & 数据") + "'"]),
+            "PowerShell opens the literal project path with spaces, metacharacters and apostrophes escaped");
+    }
+
+    private void CheckSpotlightCommandRendering(string? preview)
+    {
+        var project = new AppEntry("潮汐反演", AppSource.Project, @"D:\样例\潮汐反演");
+        var browser = new AppEntry("Google Chrome", AppSource.StartMenu);
+        var other = new AppEntry("Fixture App", AppSource.StartMenu);
+        bool competing = false;
+        SpotlightCommand? command = null;
+        (AppEntry? App, bool Terminal) opened = default;
+        string? copied = null;
+        using var spotlight = new SpotlightForm((query, _) => competing ? [other]
+            : AppCatalog.Rank([project, browser], query, null, DateTimeOffset.UtcNow), (app, terminal) => opened = (app, terminal),
+            (_, ex) => throw ex, value => copied = value, value => command = value,
+            query => SpotlightCommands.Parse(query, () => "192.168.1.42"));
+        spotlight.ShowSearch();
+        var input = Children(spotlight).OfType<TextBox>().Single();
+        int Px(float n) => (int)Math.Round(n * spotlight.DeviceDpi / 96f);
+        bool Key(Keys key)
+        {
+            var message = Message.Create(input.Handle, 0x100, (IntPtr)key, IntPtr.Zero);
+            return input.PreProcessMessage(ref message);
+        }
+        void ClickFirstRow() => typeof(SpotlightForm).GetMethod("OnMouseClick", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(spotlight, [new MouseEventArgs(MouseButtons.Left, 1, Px(100), Px(84), 0)]);
+        Bitmap Capture(string query, Color tile, string name, string theme)
+        {
+            input.Text = query;
+            Pump(155);
+            var image = Render(spotlight);
+            int top = Px(60) + 1;
+            int iconY = top + (Px(48) - Px(28)) / 2;
+            int iconX = Px(21);
+            bool hasStroke = Enumerable.Range(iconX + Px(6), Px(16)).Any(x =>
+                Enumerable.Range(iconY + Px(6), Px(16)).Any(y => image.GetPixel(x, y).ToArgb() != tile.ToArgb()));
+            Check(spotlight.ClientSize.Height == top + Px(48) + Px(32) && input.BackColor == DockTheme.Panel
+                && image.GetPixel(iconX + Px(3), iconY + Px(14)).ToArgb() == tile.ToArgb() && hasStroke,
+                $"{theme} Spotlight paints the {name} with its themed vector icon");
+            return image;
+        }
+        (string Query, string Name, int Light, int Dark)[] scenes =
+        [
+            ("gh WinForms 示例", "web search row", 0xdceaff, 0x30476a),
+            ("env", "system command row", 0xede6fc, 0x473962),
+            ("ip", "copy IP row", 0xede6fc, 0x473962),
+            ("cxfy", "project shortcut row", 0xffefd4, 0x51402e)
+        ];
+        int gap = Px(12);
+        int width = spotlight.ClientSize.Width;
+        int height = Px(60) + 1 + Px(48) + Px(32);
+        using var composite = preview == null ? null : new Bitmap(2 * width + 3 * gap, scenes.Length * height + (scenes.Length + 1) * gap);
+        using var canvas = composite == null ? null : Graphics.FromImage(composite);
+        canvas?.Clear(Color.FromArgb(161, 174, 193));
+        try
+        {
+            foreach (string theme in new[] { "light", "dark" })
+            {
+                DockTheme.Apply(theme);
+                for (int row = 0; row < scenes.Length; row++)
+                {
+                    var scene = scenes[row];
+                    using var image = Capture(scene.Query, DockTheme.Tone(scene.Light, scene.Dark), scene.Name, theme);
+                    canvas?.DrawImageUnscaled(image, DockTheme.IsDark ? width + 2 * gap : gap, row * (height + gap) + gap);
+                }
+            }
+            if (preview != null) composite!.Save(preview, ImageFormat.Png);
+
+            input.Text = "g";
+            Check(Key(Keys.Enter) && opened == (browser, false) && command == null && !spotlight.Visible,
+                "A bare web prefix still selects a normal matching app");
+            spotlight.ShowSearch();
+            competing = true;
+            input.Text = "G 中文";
+            Check(Key(Keys.Enter) && command is { Action: SpotlightAction.WebSearch, Title: "Google 搜索：中文" }
+                && !spotlight.Visible, "A valid web search appears first immediately and Enter dispatches it");
+            spotlight.ShowSearch();
+            input.Text = "sp";
+            Pump(155);
+            ClickFirstRow();
+            Check(command?.Action == SpotlightAction.Lock && !spotlight.Visible, "Clicking a system command dispatches it and dismisses Spotlight");
+            competing = false;
+            spotlight.ShowSearch();
+            input.Text = "本机ip";
+            var previousClipboard = Clipboard.GetDataObject();
+            try
+            {
+                Check(Key(Keys.Enter) && copied == "192.168.1.42" && Clipboard.GetText() == copied && !spotlight.Visible,
+                    "The IP action copies only the address, reports it and dismisses Spotlight");
+            }
+            finally
+            {
+                if (Clipboard.GetText() == copied)
+                {
+                    if (previousClipboard == null) Clipboard.Clear();
+                    else Clipboard.SetDataObject(previousClipboard, true);
+                }
+            }
+            spotlight.ShowSearch();
+            input.Text = "cxfy";
+            Check(Key(Keys.Control | Keys.Enter) && opened == (project, true) && !spotlight.Visible,
+                "Ctrl+Enter on a project requests a terminal for that folder");
+            spotlight.ShowSearch();
+            ClickFirstRow();
+            Check(opened == (project, false) && !spotlight.Visible, "Clicking a project requests Explorer for that folder");
+            spotlight.ShowSearch();
+            Check(Key(Keys.Enter) && opened == (project, false) && !spotlight.Visible, "Enter opens the selected project folder");
+        }
+        finally { DockTheme.Apply("light"); }
+    }
+
+    private void CheckToast()
+    {
+        var tracker = new ActivityTracker();
+        ActivityState Transition(ActivityState state, bool foreground)
+        {
+            tracker.Update(new(state, "fixture", "", DateTime.UtcNow, 1, 1), foreground);
+            return tracker.State;
+        }
+        var working = Transition(ActivityState.Working, false);
+        var completed = Transition(ActivityState.Idle, false);
+        Check(ActivityToast.ShouldShow(true, false, working, completed)
+            && ActivityToast.ShouldShow(true, false, working, Transition(ActivityState.Waiting, false))
+            && ActivityToast.ShouldShow(true, false, ActivityState.Waiting, Transition(ActivityState.Failed, false))
+            && !ActivityToast.ShouldShow(false, false, working, completed) && !ActivityToast.ShouldShow(true, true, working, completed)
+            && !ActivityToast.ShouldShow(true, false, completed, completed),
+            "Only new background waiting, failed or completed states with notifications enabled trigger a toast");
+        var dock = new MonitorInfo(IntPtr.Zero, "dock", new Rectangle(0, 0, 1080, 1920), new Rectangle(0, 0, 1080, 1880), false, 96);
+        var left = new MonitorInfo(IntPtr.Zero, "left", new Rectangle(-2560, -120, 2560, 1440), new Rectangle(-2560, -120, 2560, 1400), true, 144);
+        var right = new MonitorInfo(IntPtr.Zero, "right", new Rectangle(1080, 0, 1920, 1080), new Rectangle(1080, 0, 1920, 1040), false, 96);
+        var card = ActivityToast.CardBounds(left);
+        Check(ActivityToast.SelectMonitor([right, dock, left], dock) == left && ActivityToast.SelectMonitor([dock], dock) == dock
+            && card == new Rectangle(-480, 1154, 456, 102), "Toast chooses the leftmost landscape work area and keeps a 16 px logical bottom-right inset");
+        using var icon = SystemIcons.Information.ToBitmap();
+        using var cardImage = ActivityToast.RenderCard("Claude 已完成", ActivityState.CompletedUnread, card.Size, left.Dpi, icon);
+        using var failed = ActivityToast.RenderCard("Claude 任务失败", ActivityState.Failed, card.Size, left.Dpi, icon);
+        Check(cardImage.GetPixel(0, 0).A == 0 && cardImage.GetPixel(16, 62).A is > 0 and < 255
+            && cardImage.GetPixel(60, 35).A == 255 && !Same(cardImage, failed),
+            "Toast renders transparent corners, a translucent shadow, an opaque card and distinct state accents");
+        using var toast = new ActivityToast();
+        var actual = Native.Monitors().First();
+        var foreground = Native.GetForegroundWindow();
+        string? opened = null;
+        toast.Present("Claude", ActivityState.Waiting, actual, icon, () => opened = "Claude");
+        Pump(230);
+        int required = Native.WS_EX_LAYERED | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE;
+        long style = Native.GetWindowLongPtr(toast.Handle, Native.GWL_EXSTYLE).ToInt64();
+        Native.GetWindowRect(toast.Handle, out var rect);
+        var actualCard = ActivityToast.CardBounds(actual);
+        int halo = (int)Math.Round(12 * actual.Dpi / 96f);
+        Check(toast.Visible && toast.Region == null && (style & (required | Native.WS_EX_TRANSPARENT)) == required
+            && Native.GetForegroundWindow() == foreground && rect.ToRectangle() == Rectangle.Inflate(actualCard, halo, halo),
+            "Native toast is positioned as a per-pixel layered popup and preserves the foreground window while interactive");
+        toast.Present("ChatGPT", ActivityState.Failed, actual, icon, () => opened = "ChatGPT");
+        Pump(450);
+        void TriggerMouse(string name, EventArgs args) => typeof(ActivityToast).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(toast, [args]);
+        TriggerMouse("OnMouseEnter", EventArgs.Empty);
+        Pump(3100);
+        Check(toast.Visible, "A hovered toast remains visible beyond its three-second timeout");
+        TriggerMouse("OnMouseUp", new MouseEventArgs(MouseButtons.Left, 1, 20, 20, 0));
+        Check(opened == "ChatGPT" && !toast.Visible, "A newer toast replaces its predecessor and a left click dispatches the newer slot");
+        toast.Present("Claude", ActivityState.Failed, actual, icon, () => opened = "Claude");
+        TriggerMouse("OnMouseUp", new MouseEventArgs(MouseButtons.Right, 1, 20, 20, 0));
+        Check(opened == "ChatGPT" && !toast.Visible, "A right click closes an activity toast without switching slots");
+    }
+
+    private void CheckThemes(string directory)
+    {
+        var store = new SettingsStore(Path.Combine(directory, "themes"));
+        var settings = store.Load();
+        var older = JsonSerializer.Deserialize<Settings>("{\"Version\":2}", SettingsStore.JsonOptions)!;
+        Check(settings.ThemeMode == "system" && settings.EnableLeftScreenToast && older.ThemeMode == "system" && older.EnableLeftScreenToast,
+            "New and older settings follow Windows and enable the left-screen toast by default");
+        settings.ThemeMode = "dark";
+        settings.EnableLeftScreenToast = false;
+        store.Save(settings);
+        var loaded = store.Load();
+        Check(loaded.ThemeMode == "dark" && !loaded.EnableLeftScreenToast && loaded.WithSlots(Settings.Defaults()).ThemeMode == "dark",
+            "Theme and toast preferences survive saving, loading and slot changes");
+        settings.ThemeMode = "UNRECOGNIZED";
+        store.Save(settings);
+        Check(store.Load().ThemeMode == "system" && DockTheme.ResolveDark("system", true) && !DockTheme.ResolveDark("system", false)
+            && DockTheme.ResolveDark("dark", false) && !DockTheme.ResolveDark("light", true),
+            "System follows the registry preference, explicit modes override it and invalid modes fall back to system");
+        using var manager = new SlotManagerForm(Settings.Defaults(), Native.Monitors().First());
+        manager.Show();
+        var input = Children(manager).OfType<TextBox>().First();
+        DockTheme.Apply("dark");
+        Check(DockTheme.IsDark && manager.BackColor == DockTheme.Fog && input.BackColor == DockTheme.Input,
+            "An already-open slot dialog updates its controls when dark mode is applied");
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000))
+            Check(Native.DwmGetWindowAttributeInt(manager.Handle, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, out int mode, sizeof(int)) == 0 && mode == 1,
+                "Windows 11 slot dialogs receive immersive dark mode on the existing handle");
+        DockTheme.Apply("light");
+        Check(!DockTheme.IsDark && manager.BackColor == DockTheme.Fog && input.BackColor.ToArgb() == Color.White.ToArgb(),
+            "An already-open slot dialog can return to the light palette");
+        DockTheme.Apply("system");
+        Check(DockTheme.IsDark == DockTheme.ReadSystemDark(), "System mode reads AppsUseLightTheme on the running desktop");
+        DockTheme.Apply("light");
+    }
+
+    private void CheckRendering(string directory, string? preview, string? darkPreview)
     {
         var defaults = Settings.Defaults();
         using var surface = new DockSurface();
@@ -590,10 +1163,12 @@ internal sealed class CoreChecks
         Check(fallback.Width == 96 && loaded.Size == overrideImage.Size && loaded.GetPixel(1, 1).R == 255
             && corruptFallback.Width == fallback.Width, "A custom PNG overrides generated icons and an invalid PNG falls back to a monogram");
         var chatGpt = defaults.Single(app => app.Id == "codex");
+        using var iconStream = typeof(ProductIcons).Assembly.GetManifestResourceStream("AISwitcher.Icons.codex.png")!;
+        using var embeddedIcon = new Bitmap(iconStream);
         using var chatGptIcon = ProductIcons.Load(chatGpt, directory);
-        Check(chatGptIcon.Size == new Size(96, 96)
+        Check(chatGptIcon.Size == embeddedIcon.Size && Same(chatGptIcon, embeddedIcon)
             && DockTheme.Accent(chatGpt).ToArgb() == Color.FromArgb(49, 64, 89).ToArgb(),
-            "ChatGPT uses a generated monogram with the dark blue-gray accent");
+            "ChatGPT loads its embedded product icon with the dark blue-gray accent");
 
         var nine = defaults.Concat(Enumerable.Range(1, 4).Select(index => new AppProfile { Id = "extra-" + index, Name = "自定义 " + index })).ToArray();
         surface.SetSlots(nine, directory);
@@ -603,12 +1178,6 @@ internal sealed class CoreChecks
             && surface.ToolButtons.Values.All(button => button.Top >= surface.Cards[0].Bottom - 1 && surface.ClientRectangle.Contains(button.Bounds)),
             "Nine slots at 1000 px move the tools to a complete second row");
 
-        if (preview != null)
-        {
-            // Use a generated monogram, even if this machine has a local Muse icon.
-            using var previewMuse = ProductIcons.Load(new AppProfile { Id = "preview-muse", Name = "Muse" }, directory);
-            ProductIcons.Save(directory, "muse", previewMuse);
-        }
         surface.SetSlots(defaults, directory);
         surface.Size = new Size(1440, 54);
         surface.PerformLayout();
@@ -625,6 +1194,19 @@ internal sealed class CoreChecks
             && surface.Controls.Count == 14 && image.GetPixel(0, 10).ToArgb() == DockTheme.Fog.ToArgb(),
             "1440 px preview uses the actual light dock controls without a brand column");
         if (preview != null) image.Save(preview, ImageFormat.Png);
+        DockTheme.Apply("dark");
+        try
+        {
+            cards[1].IsCurrent = false;
+            cards[4].IsCurrent = true;
+            surface.ApplyTheme();
+            using var dark = Render(surface);
+            Check(dark.GetPixel(0, 10).ToArgb() == Color.FromArgb(24, 28, 36).ToArgb()
+                && dark.GetPixel(cards[4].Left + 15, cards[4].Top + 23).ToArgb() == Color.FromArgb(43, 52, 71).ToArgb()
+                && !Same(image, dark), "Dark toolbar paints the charcoal bar and the raised selection using the live controls");
+            if (darkPreview != null) dark.Save(darkPreview, ImageFormat.Png);
+        }
+        finally { DockTheme.Apply("light"); }
     }
 
     private static Bitmap Render(Control control)

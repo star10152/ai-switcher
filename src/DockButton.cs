@@ -56,25 +56,28 @@ internal sealed class DockButton : DockControl
         const float inset = 5f, radius = 10.5f;
         var card = new RectangleF(inset, inset, w - inset * 2, h - inset * 2);
         var (glow, ink, tint) = DockTheme.ActivityColors(Activity);
+        Color accent = DockTheme.VisibleAccent(Accent);
         bool hasGlow = !glow.IsEmpty;
         float pulse = Activity is ActivityState.Working or ActivityState.Waiting ? Pulse : 0.5f;
 
         if (hasGlow)
             DockTheme.DrawGlow(g, card, radius, glow, pulse);
-        else if (IsCurrent)
+        if (IsCurrent)
         {
-            DockTheme.Fill(g, new RectangleF(card.X, card.Y + 2.75f, card.Width, card.Height), radius, Color.FromArgb(12, 28, 49, 88));
-            DockTheme.Fill(g, new RectangleF(card.X, card.Y + 1.25f, card.Width, card.Height), radius, Color.FromArgb(20, 28, 49, 88));
+            Color shadow = DockTheme.Tone(0x1c3158, 0x070a12);
+            DockTheme.Fill(g, new RectangleF(card.X, card.Y + 2.75f, card.Width, card.Height), radius, Color.FromArgb(DockTheme.IsDark ? 32 : 12, shadow));
+            DockTheme.Fill(g, new RectangleF(card.X, card.Y + 1.25f, card.Width, card.Height), radius, Color.FromArgb(DockTheme.IsDark ? 52 : 20, shadow));
         }
 
-        Color fill = IsCurrent ? Color.White : DropTarget ? Color.FromArgb(231, 240, 255)
-            : Pressed ? Color.FromArgb(228, 236, 249) : hasGlow ? tint
-            : Hovered ? Color.FromArgb(252, 253, 255) : Activity == ActivityState.Offline
-            ? Color.FromArgb(241, 244, 249) : Color.FromArgb(248, 250, 253);
-        Color stroke = hasGlow ? Color.FromArgb((int)(170 + pulse * 47), glow)
-            : DropTarget ? Color.FromArgb(205, Accent) : IsCurrent ? Color.FromArgb(95, Accent)
-            : Hovered ? Color.FromArgb(186, 200, 222) : Activity == ActivityState.Offline
-            ? Color.FromArgb(223, 229, 239) : Color.FromArgb(212, 221, 234);
+        Color fill = IsCurrent ? DockTheme.Tone(0xffffff, 0x2b3447) : DropTarget ? DockTheme.Selection
+            : Pressed ? DockTheme.Tone(0xe4ecf9, 0x303b52) : hasGlow ? tint
+            : Hovered ? DockTheme.Tone(0xfcfdff, 0x293246) : Activity == ActivityState.Offline
+            ? DockTheme.Tone(0xf1f4f9, 0x1c212c) : DockTheme.Tone(0xf8fafd, 0x222836);
+        Color stroke = IsCurrent && DockTheme.IsDark ? Color.FromArgb(158, accent)
+            : hasGlow ? Color.FromArgb((int)((DockTheme.IsDark ? 142 : 170) + pulse * 47), glow)
+            : DropTarget ? Color.FromArgb(205, accent) : IsCurrent ? Color.FromArgb(95, accent)
+            : Hovered ? DockTheme.Tone(0xbac8de, 0x4b5b77) : Activity == ActivityState.Offline
+            ? DockTheme.Tone(0xdfe5ef, 0x283040) : DockTheme.Tone(0xd4ddea, 0x333d52);
         DockTheme.Fill(g, card, radius, fill);
         using (var outline = DockTheme.Rounded(card, radius))
         using (var pen = new Pen(stroke, DropTarget ? 1.5f : hasGlow ? 1.25f : 1f))
@@ -83,8 +86,8 @@ internal sealed class DockButton : DockControl
         if (IsCurrent)
         {
             var bar = new RectangleF((w - 28) / 2, card.Bottom - 4.5f, 28, 3f);
-            DockTheme.Fill(g, new RectangleF(bar.X - 2, bar.Y - 1, bar.Width + 4, bar.Height + 2), 2.5f, Color.FromArgb(46, Accent));
-            DockTheme.Fill(g, bar, 1.5f, Accent);
+            DockTheme.Fill(g, new RectangleF(bar.X - 2, bar.Y - 1, bar.Width + 4, bar.Height + 2), 2.5f, Color.FromArgb(46, accent));
+            DockTheme.Fill(g, bar, 1.5f, accent);
         }
         g.Restore(original);
 
@@ -117,7 +120,7 @@ internal sealed class DockButton : DockControl
 
         var name = new Rectangle(textLeft, center - Px(showCaption ? 15 : 8), textWidth, Px(17));
         TextRenderer.DrawText(g, Text, nameFont, name,
-            Activity == ActivityState.Offline ? Color.FromArgb(130, 143, 161) : DockTheme.Ink, TextFlags);
+            Activity == ActivityState.Offline ? DockTheme.Tone(0x828fa1, 0x8a96aa) : DockTheme.Ink, TextFlags);
 
         if (showCaption)
         {

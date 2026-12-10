@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <AssemblyName>AI切换台</AssemblyName>
     <RootNamespace>AISwitcher</RootNamespace>
     <Version>2.0.0</Version>
@@ -20,5 +21,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="AISwitcherFixtureAI" />
+    <EmbeddedResource Include="assets/antigravity.png;assets/codex.png;assets/muse.png;assets/claude.png;assets/deepseek.png" LogicalName="AISwitcher.Icons.%(Filename).png" />
+    <EmbeddedResource Include="assets/pinyin.txt;assets/pinyin-license.txt" LogicalName="AISwitcher.%(Filename).txt" />
   </ItemGroup>
 </Project>

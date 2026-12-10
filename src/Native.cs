@@ -11,6 +11,7 @@ internal static class Native
     public const uint ABE_BOTTOM = 3;
     public const int WM_HOTKEY = 0x0312, WM_APPBAR = 0x8001, WM_COMMAND_APP = 0x8033,
         WM_MOUSEWHEEL = 0x020A, WM_DISPLAYCHANGE = 0x007E, WM_SETTINGCHANGE = 0x001A, WM_MOUSEACTIVATE = 0x21;
+    public const int WH_KEYBOARD_LL = 13, WH_MOUSE_LL = 14;
     public const int SW_RESTORE = 9, SW_SHOW = 5, SW_HIDE = 0, SW_MINIMIZE = 6;
     public const uint SWP_NOACTIVATE = 0x0010, SWP_NOZORDER = 0x0004,
         SWP_NOOWNERZORDER = 0x0200, SWP_NOMOVE = 0x0002, SWP_NOSIZE = 0x0001;
@@ -18,7 +19,7 @@ internal static class Native
         WS_EX_LAYERED = 0x00080000, WS_EX_NOACTIVATE = 0x08000000;
     public const int WS_BORDER = 0x00800000, CS_DROPSHADOW = 0x00020000;
     public const int DWMWA_NCRENDERING_ENABLED = 1, DWMWA_NCRENDERING_POLICY = 2, DWMNCRP_ENABLED = 2;
-    public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2, DWMWA_BORDER_COLOR = 34;
+    public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20, DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2, DWMWA_BORDER_COLOR = 34;
     public const uint MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4, MOD_NOREPEAT = 0x4000;
     public static readonly IntPtr HWND_TOPMOST = new(-1), HWND_NOTOPMOST = new(-2);
     public static readonly uint TaskbarCreated = RegisterWindowMessage("TaskbarCreated");
@@ -72,7 +73,7 @@ internal static class Native
         public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat;
     }
 
-    public delegate IntPtr MouseHook(int code, IntPtr message, IntPtr data);
+    public delegate IntPtr LowLevelHook(int code, IntPtr message, IntPtr data);
     public delegate void ForegroundHook(IntPtr hook, uint eventId, IntPtr hwnd, int objectId, int childId, uint thread, uint time);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -80,6 +81,13 @@ internal static class Native
     {
         public Point Point;
         public uint MouseData, Flags, Time;
+        public UIntPtr ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KeyboardHookData
+    {
+        public uint Key, Scan, Flags, Time;
         public UIntPtr ExtraInfo;
     }
 
@@ -100,7 +108,7 @@ internal static class Native
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string? module);
-    [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int type, MouseHook callback, IntPtr module, uint thread);
+    [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int type, LowLevelHook callback, IntPtr module, uint thread);
     [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
     [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
@@ -109,6 +117,8 @@ internal static class Native
     [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint count, Input[] inputs, int size);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    public static extern IntPtr SendMessageText(IntPtr hwnd, uint message, IntPtr wParam, string text);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll", EntryPoint = "GetClassLongPtrW")] public static extern IntPtr GetClassLongPtr(IntPtr hwnd, int index);
 
@@ -140,7 +150,7 @@ internal static class Native
     [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr dc, in BitmapInfoHeader info,
         uint usage, out IntPtr pixels, IntPtr section, uint offset);
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
-    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] internal static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
     [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr destDc, in Point dest,
         in Size size, IntPtr sourceDc, in Point source, uint colorKey, in BlendFunction blend, uint flags);
@@ -161,8 +171,26 @@ internal static class Native
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetApplicationUserModelId(IntPtr process, ref uint length, StringBuilder? id);
 
+    public static void ApplyRoundedFrame(IntPtr hwnd, Color color)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
+        int rendering = DWMNCRP_ENABLED;
+        int corner = DWMWCP_ROUND;
+        int border = ColorTranslator.ToWin32(color);
+        DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, in rendering, sizeof(int));
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, in corner, sizeof(int));
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, in border, sizeof(int));
+    }
+
+    public static void ApplyImmersiveTheme(IntPtr hwnd, bool dark)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
+        int enabled = dark ? 1 : 0;
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, in enabled, sizeof(int));
+    }
+
     [StructLayout(LayoutKind.Sequential)]
-    private readonly struct PROPERTYKEY(Guid formatId, uint propertyId)
+    internal readonly struct PROPERTYKEY(Guid formatId, uint propertyId)
     {
         private readonly Guid _formatId = formatId;
         private readonly uint _propertyId = propertyId;
@@ -188,7 +216,7 @@ internal static class Native
     [DllImport("ole32.dll")]
     private static extern int PropVariantClear(ref PROPVARIANT value);
 
-    private static readonly PROPERTYKEY AppUserModelIdKey = new(new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5);
+    internal static readonly PROPERTYKEY AppUserModelIdKey = new(new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), 5);
     private static readonly Guid PropertyStoreId = typeof(IPropertyStore).GUID;
 
     public static string WindowAppId(IntPtr hwnd)
@@ -256,7 +284,7 @@ internal static class Native
         return result;
     }
 
-    public static bool UpdateLayeredBitmap(IntPtr hwnd, Point location, Size size, Action<IntPtr> draw)
+    public static bool UpdateLayeredBitmap(IntPtr hwnd, Point location, Size size, Action<IntPtr> draw, byte opacity = 255)
     {
         var dc = CreateCompatibleDC(IntPtr.Zero);
         if (dc == IntPtr.Zero) return false;
@@ -279,7 +307,7 @@ internal static class Native
 
             const byte AC_SRC_ALPHA = 1;
             const uint ULW_ALPHA = 2;
-            var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = AC_SRC_ALPHA };
+            var blend = new BlendFunction { SourceConstantAlpha = opacity, AlphaFormat = AC_SRC_ALPHA };
             return UpdateLayeredWindow(hwnd, IntPtr.Zero, location, size, dc, Point.Empty, 0, blend, ULW_ALPHA);
         }
         finally

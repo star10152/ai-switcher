@@ -6,6 +6,9 @@ namespace AISwitcher;
 internal sealed class DockForm : Form
 {
     private readonly SettingsStore _store;
+    private readonly AppCatalog _appCatalog;
+    private SpotlightForm? _spotlight;
+    private IReadOnlyList<AppEntry> _spotlightWindows = [];
     private Settings _settings;
     private readonly AppBar _appbar;
     private readonly WindowMover _mover = new();
@@ -19,7 +22,11 @@ internal sealed class DockForm : Form
     private long _animationTicks;
     private DockHooks? _hooks;
     private readonly HoverTipController _tips = new();
+    private readonly ActivityToast _toast = new();
     private readonly NotifyIcon _tray;
+    private readonly Icon _trayIcon;
+    private readonly Font _bodyFont = new(DockTheme.FontName, 9f), _menuFont = new(DockTheme.FontName, 9.5f);
+    private ContextMenuStrip? _activeMenu;
     private readonly System.Windows.Forms.Timer _poll = new() { Interval = 850 }, _positionTimer = new() { Interval = 220 };
     private readonly Dictionary<string, WindowInfo> _bindings = new();
     private readonly Dictionary<int, int> _hotkeys = new();
@@ -27,6 +34,7 @@ internal sealed class DockForm : Form
     private List<WindowInfo> _windows = new();
     private MonitorInfo? _monitor;
     private WindowInfo? _returnWindow;
+    private (WindowInfo Window, string? SlotId)? _popupSwitch;
     private IntPtr _menuReturnFocus, _observedForeground;
     private string? _currentId, _previousId;
     private WindowInfo? _expandedWindow;
@@ -43,12 +51,14 @@ internal sealed class DockForm : Form
     public DockForm(SettingsStore store, string title)
     {
         _store = store;
+        _appCatalog = new AppCatalog(store);
         _settings = store.Load();
+        DockTheme.Apply(_settings.ThemeMode);
         _store.Save(_settings);
         Text = title;
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        Font = new Font("Microsoft YaHei UI", 9f);
+        Font = _bodyFont;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
@@ -67,8 +77,9 @@ internal sealed class DockForm : Form
             pair.Value.Click += async (_, _) => await RunAction(action);
         }
 
-        _tray = new NotifyIcon { Text = "AI 切换台 · 右键设置", Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application, Visible = true };
-        Icon = _tray.Icon;
+        _trayIcon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? (Icon)SystemIcons.Application.Clone();
+        _tray = new NotifyIcon { Text = "AI 切换台 · 右键设置", Icon = _trayIcon, Visible = true };
+        Icon = _trayIcon;
         _tray.DoubleClick += async (_, _) => await RunAction(DockAction.Show);
         _tray.MouseUp += (_, e) => { if (e.Button == MouseButtons.Right) { PrepareMenu(); SettingsMenu().Show(Cursor.Position); } };
         _activity = new ActivityMonitor(_settings.Apps.Select(app => app.Id));
@@ -93,6 +104,7 @@ internal sealed class DockForm : Form
         _poll.Tick += (_, _) => RefreshStatus();
         _positionTimer.Tick += (_, _) => { _positionTimer.Stop(); if (!_closing && !_hidden) { PositionBar(); RefreshStatus(); } };
         UpdateTooltips();
+        DockTheme.Track(this, ApplyTheme);
     }
 
     protected override bool ShowWithoutActivation => true;
@@ -104,9 +116,12 @@ internal sealed class DockForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
         PositionBar();
-        _hooks = new DockHooks(this, ScrollSlots, ObserveForeground);
+        _hooks = new DockHooks(this, ScrollSlots, ObserveForeground, () => _settings.EnableSpotlight, ToggleSpotlight);
         if (!_hooks.WheelInstalled) _store.Log("未能注册切换条滚轮监听。");
+        if (!_hooks.KeyboardInstalled) _store.Log("未能注册 Win + 空格 Spotlight。");
+        _ = RefreshAppCatalog();
         RegisterHotkeys();
         RefreshStatus();
         _poll.Start();
@@ -114,6 +129,155 @@ internal sealed class DockForm : Form
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e) { base.OnDpiChanged(e); QueuePosition(); }
+
+    private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+    {
+        if (_closing || !IsHandleCreated) return;
+        BeginInvoke(() =>
+        {
+            if (!_closing && _settings.ThemeMode == "system") DockTheme.Apply("system");
+        });
+    }
+
+    private void ApplyTheme()
+    {
+        BackColor = DockTheme.Fog;
+        DockTheme.ApplyNative(this);
+        _surface.ApplyTheme();
+        _tips.ApplyTheme();
+        _activeMenu?.Invalidate(true);
+    }
+
+    private async Task RefreshAppCatalog(bool requested = false)
+    {
+        try
+        {
+            if (!await _appCatalog.RefreshAsync(_settings.Apps, _settings.ProjectRoots) || _closing) return;
+            _spotlight?.RefreshCatalog();
+            if (requested) SetMessage("应用和工作目录索引已刷新");
+        }
+        catch (Exception ex)
+        {
+            _store.Log("刷新 Spotlight 索引失败。", ex);
+            if (requested && !_closing) ReportError("刷新 Spotlight 索引失败：" + ex.Message);
+        }
+    }
+
+    private void ToggleSpotlight()
+    {
+        if (_closing || !_settings.EnableSpotlight) return;
+        if (_spotlight?.Visible == true) _spotlight.Hide();
+        else ShowSpotlight();
+    }
+
+    private void ShowSpotlight()
+    {
+        if (_closing) return;
+        _tips.Hide();
+        _windows = WindowCatalog.Enumerate();
+        _spotlightWindows = AppCatalog.OpenWindows(_windows);
+        _spotlight ??= new SpotlightForm((query, recent) => _appCatalog.Search(query, recent, _spotlightWindows),
+            OpenSpotlightApp, _store.Log, ShowCopyFeedback, OpenSpotlightCommand);
+        _spotlight.ShowSearch(_settings.EnableSpotlight);
+    }
+
+    private async void OpenSpotlightApp(AppEntry app, bool location)
+    {
+        if (app.Window is { } window)
+        {
+            RequestPopupSwitch(window);
+            return;
+        }
+        try
+        {
+            if (app.Source == AppSource.Project)
+            {
+                ProjectCatalog.Open(app.TargetPath, location);
+                _appCatalog.RecordLaunch(app);
+                return;
+            }
+            if (location)
+            {
+                using var explorer = Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + app.TargetPath + "\"")
+                    { UseShellExecute = true });
+                return;
+            }
+
+            string path = app.ShortcutPath.Length > 0 ? app.ShortcutPath : app.ShellPath;
+            if (path.Length == 0) path = app.TargetPath;
+            if (path.Length > 0)
+            {
+                var start = path == app.ShellPath
+                    ? new ProcessStartInfo("explorer.exe", app.AppId.Length > 0 ? @"shell:AppsFolder\" + app.AppId : path)
+                        { UseShellExecute = true }
+                    : new ProcessStartInfo(path) { UseShellExecute = true };
+                if (path == app.TargetPath)
+                {
+                    start.Arguments = app.Arguments;
+                    start.WorkingDirectory = Path.GetDirectoryName(path);
+                }
+                using var process = Process.Start(start);
+            }
+            else
+            {
+                var slot = _settings.Apps.FirstOrDefault(profile => profile.Id == app.SlotId);
+                if (slot == null) return;
+                if (_busy || _dialogOpen) AppResolver.Launch(slot);
+                else
+                {
+                    _busy = true;
+                    try { if (await SwitchApp(slot.Id) == null) return; }
+                    finally { _busy = false; }
+                }
+            }
+            if (!_closing) _appCatalog.RecordLaunch(app);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            _store.Log("无法打开：" + app.Name, ex);
+            if (!_closing) ReportError("无法打开 " + app.Name + "：" + ex.Message);
+        }
+    }
+
+    private void OpenSpotlightCommand(SpotlightCommand command)
+    {
+        try { SpotlightCommands.Open(command); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            _store.Log("无法执行：" + command.Title, ex);
+            if (!_closing) ReportError("无法执行 " + command.Title + "：" + ex.Message);
+        }
+    }
+
+    private void ShowCopyFeedback(string result)
+    {
+        string message = "已复制结果：" + result;
+        SetMessage(message);
+        if (_surface.ToolButtons[DockAction.Settings].Visible)
+            _tips.ShowTemporary(_surface.ToolButtons[DockAction.Settings], message, 2200);
+        else _tray.ShowBalloonTip(2200, Program.ProductTitle, message, ToolTipIcon.Info);
+    }
+
+    private void RequestPopupSwitch(WindowInfo window, string? slotId = null)
+    {
+        _popupSwitch = (window, slotId);
+        TrySwitchFromPopup();
+    }
+
+    private void TrySwitchFromPopup()
+    {
+        if (_closing || _busy || _dialogOpen || _popupSwitch is not { } pending) return;
+        _popupSwitch = null;
+        _ = Execute(async () =>
+        {
+            var (window, slotId) = pending;
+            if (!window.StillExists) { SetMessage("窗口已关闭"); return; }
+            slotId ??= _settings.Apps.FirstOrDefault(app => Resolve(app)?.Handle == window.Handle)?.Id
+                ?? _settings.Apps.FirstOrDefault(app => AppResolver.Matches(app, window))?.Id;
+            if (slotId != null && _settings.Apps.Any(app => app.Id == slotId)) await SwitchApp(slotId, window);
+            else if (!await WindowMover.Activate(window)) SetMessage("未能激活窗口：" + window.Title);
+        });
+    }
 
     private int Px(float value) => (int)Math.Round(value * DeviceDpi / 96f);
     private int BarHeight(MonitorInfo monitor) =>
@@ -265,6 +429,7 @@ internal sealed class DockForm : Form
         _activity.UpdateTargets(targets);
         ObserveForeground(foreground);
         bool notify = false;
+        (int Index, ActivityState State, DateTime Observed)? latestToast = null;
         int waiting = 0, failed = 0, completed = 0, workingCount = 0;
         var now = DateTime.UtcNow;
         for (int i = 0; i < AppButtons.Length; i++)
@@ -276,7 +441,11 @@ internal sealed class DockForm : Form
             bool current = _parked == null && window != null && app.Id == _currentId && (activated || !Native.IsIconic(window.Handle));
             var reading = _activity.Read(app.Id, window);
             var tracker = _trackers[app.Id];
+            var previous = tracker.State;
             notify |= tracker.Update(reading, activated);
+            if (window != null && ActivityToast.ShouldShow(_settings.EnableLeftScreenToast, window.Handle == foreground, previous, tracker.State)
+                && (latestToast == null || reading.ObservedAtUtc >= latestToast.Value.Observed))
+                latestToast = (i, tracker.State, reading.ObservedAtUtc);
             switch (tracker.State)
             {
                 case ActivityState.Waiting: waiting++; break;
@@ -294,6 +463,16 @@ internal sealed class DockForm : Form
             }
             SetTip(button, $"{app.Name} · {ShortcutHint(i)}\n{ActivityLabels.Label(tracker.State)}：{tracker.Detail}\n右键可绑定窗口或选择启动程序");
         }
+        if (latestToast is { } toast && targets[toast.Index].Window is { } toastWindow)
+        {
+            var app = _settings.Apps[toast.Index];
+            var monitors = Native.Monitors();
+            var dock = SelectMonitor(monitors, _settings.MonitorDevice, SplitMode.None);
+            var left = ActivityToast.SelectMonitor(monitors, dock);
+            using var icon = ProductIcons.FromWindow(toastWindow);
+            _toast.Present(app.Name, toast.State, left, icon ?? AppButtons[toast.Index].ProductIcon,
+                () => RequestPopupSwitch(toastWindow, app.Id));
+        }
         if (notify && _settings.ActivitySound) System.Media.SystemSounds.Asterisk.Play();
         if (!_hidden && (workingCount > 0 || waiting > 0)) _animation.Start();
         else _animation.Stop();
@@ -308,6 +487,7 @@ internal sealed class DockForm : Form
         UpdateLayoutButtons();
         UpdateTray(now < _messageUntil ? _lastMessage : $"工作中 {workingCount} · {pending.Summary}");
         WriteState(false);
+        if (_popupSwitch != null && !_busy && !_dialogOpen) BeginInvoke(TrySwitchFromPopup);
     }
 
     private void SetTip(Control control, string text) => _tips.SetText(control, text);
@@ -378,12 +558,12 @@ internal sealed class DockForm : Form
         return null;
     }
 
-    private async Task<WindowInfo?> SwitchApp(string id)
+    private async Task<WindowInfo?> SwitchApp(string id, WindowInfo? selected = null)
     {
         var app = _settings.Apps.First(a => a.Id == id);
         RememberWorkingWindow();
         if (_parked != null) await RestoreParked(false);
-        var window = await FindOrLaunch(app);
+        var window = selected ?? await FindOrLaunch(app);
         if (window == null) return null;
         await EndLayout(window.Handle);
         _bindings[id] = window;
@@ -675,7 +855,8 @@ internal sealed class DockForm : Form
 
     private ContextMenuStrip Menu()
     {
-        var menu = new ContextMenuStrip { Font = new Font("Microsoft YaHei UI", 9.5f) };
+        var menu = new ContextMenuStrip { Font = _menuFont, Renderer = new DockTheme.MenuRenderer() };
+        _activeMenu = menu;
         var returnFocus = _menuReturnFocus;
         menu.Opened += (_, _) => _menuOpen = true;
         // ToolStrip still uses the dropdown handle while processing Closed.
@@ -687,6 +868,7 @@ internal sealed class DockForm : Form
                 BeginInvoke(new Action(() =>
                 {
                     if (!menu.IsDisposed) menu.Dispose();
+                    if (_activeMenu == menu) _activeMenu = null;
                     if (!_closing && !_dialogOpen && Native.GetForegroundWindow() == Handle && Native.IsWindow(returnFocus))
                         Native.SetForegroundWindow(returnFocus);
                 }));
@@ -698,10 +880,32 @@ internal sealed class DockForm : Form
     {
         var menu = Menu();
         menu.Items.Add("AI 切换台  2.0").Enabled = false;
+        menu.Items.Add("打开 Spotlight", null, (_, _) => BeginInvoke(ShowSpotlight));
+        var spotlight = new ToolStripMenuItem("Win + 空格 Spotlight") { Checked = _settings.EnableSpotlight };
+        spotlight.Click += (_, _) => { _settings.EnableSpotlight = !_settings.EnableSpotlight; _store.Save(_settings); };
+        menu.Items.Add(spotlight);
+        menu.Items.Add("刷新应用和工作目录索引", null, async (_, _) => await RefreshAppCatalog(true));
+        menu.Items.Add(ProjectRootsMenu());
         menu.Items.Add("管理 AI 槽位…", null, (_, _) => ManageSlots());
         var sound = new ToolStripMenuItem("待确认 / 失败 / 完成提示音") { Checked = _settings.ActivitySound };
         sound.Click += (_, _) => { _settings.ActivitySound = !_settings.ActivitySound; _store.Save(_settings); };
         menu.Items.Add(sound);
+        var toast = new ToolStripMenuItem("左屏任务轻提醒") { Checked = _settings.EnableLeftScreenToast };
+        toast.Click += (_, _) =>
+        {
+            _settings.EnableLeftScreenToast = !_settings.EnableLeftScreenToast;
+            if (!_settings.EnableLeftScreenToast) _toast.Dismiss();
+            _store.Save(_settings);
+        };
+        menu.Items.Add(toast);
+        var theme = new ToolStripMenuItem("主题");
+        foreach (var (mode, label) in new[] { ("system", "跟随系统"), ("light", "浅色"), ("dark", "深色") })
+        {
+            var item = new ToolStripMenuItem(label) { Checked = _settings.ThemeMode == mode };
+            item.Click += (_, _) => { _settings.ThemeMode = mode; DockTheme.Apply(mode); _store.Save(_settings); WriteState(true); };
+            theme.DropDownItems.Add(item);
+        }
+        menu.Items.Add(theme);
         var screens = new ToolStripMenuItem("目标显示器");
         var selected = SelectMonitor();
         foreach (var monitor in Native.Monitors())
@@ -754,6 +958,53 @@ internal sealed class DockForm : Form
         return menu;
     }
 
+    private ToolStripMenuItem ProjectRootsMenu()
+    {
+        var menu = new ToolStripMenuItem("工作目录…");
+        foreach (string root in _settings.ProjectRoots)
+        {
+            var item = new ToolStripMenuItem(root.Replace("&", "&&")) { Checked = true, ToolTipText = "点击移除此根目录" };
+            item.Click += (_, _) =>
+            {
+                _settings.ProjectRoots.Remove(root);
+                SaveProjectRoots();
+            };
+            menu.DropDownItems.Add(item);
+        }
+        if (_settings.ProjectRoots.Count > 0) menu.DropDownItems.Add(new ToolStripSeparator());
+        menu.DropDownItems.Add("添加工作根目录…", null, (_, _) =>
+        {
+            if (_dialogOpen) return;
+            _dialogOpen = true;
+            try
+            {
+                using var picker = new FolderBrowserDialog
+                {
+                    Description = "选择要索引的工作根目录",
+                    UseDescriptionForTitle = true,
+                    ShowNewFolderButton = false
+                };
+                if (picker.ShowDialog(this) != DialogResult.OK) return;
+                string root = Path.TrimEndingDirectorySeparator(picker.SelectedPath);
+                if (_settings.ProjectRoots.Contains(root, StringComparer.OrdinalIgnoreCase)) return;
+                _settings.ProjectRoots.Add(root);
+                SaveProjectRoots();
+            }
+            finally
+            {
+                _dialogOpen = false;
+                TrySwitchFromPopup();
+            }
+        });
+        return menu;
+    }
+
+    private void SaveProjectRoots()
+    {
+        _store.Save(_settings);
+        _ = RefreshAppCatalog(true);
+    }
+
     private void ManageSlots()
     {
         if (_dialogOpen || _busy) return;
@@ -774,6 +1025,7 @@ internal sealed class DockForm : Form
                 _bindings.Remove(old.Id);
             }
             _settings = next;
+            _ = RefreshAppCatalog();
             foreach (var item in manager.Icons)
             {
                 try { ProductIcons.Save(_store.DirectoryPath, item.Key, item.Value); }
@@ -839,6 +1091,7 @@ internal sealed class DockForm : Form
             app.PreferredTitle = window.Title;
             _bindings[app.Id] = window;
             _store.Save(_settings); SetMessage(app.Name + " 窗口已绑定");
+            _ = RefreshAppCatalog();
         }
         finally { _dialogOpen = false; RefreshStatus(); }
     }
@@ -854,6 +1107,7 @@ internal sealed class DockForm : Form
             if (Path.GetExtension(dialog.FileName).Equals(".exe", StringComparison.OrdinalIgnoreCase))
             { app.ProcessName = Path.GetFileNameWithoutExtension(dialog.FileName); app.AppUserModelId = ""; app.PreferredTitle = ""; _bindings.Remove(app.Id); }
             _store.Save(_settings); SetMessage(app.Name + " 启动程序已更新");
+            _ = RefreshAppCatalog();
         }
         finally { _dialogOpen = false; RefreshStatus(); }
     }
@@ -877,6 +1131,8 @@ internal sealed class DockForm : Form
     private void OpenHelp()
     {
         string help = Path.Combine(AppContext.BaseDirectory, "使用说明.txt");
+        if (!File.Exists(help) && new DirectoryInfo(AppContext.BaseDirectory).Name == "pending")
+            help = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "使用说明.txt"));
         if (File.Exists(help)) Process.Start(new ProcessStartInfo(help) { UseShellExecute = true });
         else MessageBox.Show("使用 Ctrl + Alt + 槽位数字或滚轮切换 AI。右键按钮可绑定窗口。工具按钮悬停显示说明，设置菜单可管理槽位及查看快捷键。", Program.ProductTitle);
     }
@@ -916,7 +1172,7 @@ internal sealed class DockForm : Form
                 PendingCount = _surface.ToolButtons[DockAction.Pending].Pending.Count,
                 ReturnHandle = _returnWindow?.Handle.ToInt64() ?? 0,
                 LastMessage = _lastMessage, HotkeyFailures = _hotkeyFailures,
-                Theme = "light", AnimationTicks = _animationTicks,
+                Theme = DockTheme.IsDark ? "dark" : "light", _settings.ThemeMode, AnimationTicks = _animationTicks,
                 Windows = _settings.Apps.Select(app =>
                 {
                     var window = Resolve(app);
@@ -965,8 +1221,13 @@ internal sealed class DockForm : Form
         if (_cleanedUp) return;
         _cleanedUp = true;
         _closing = true;
+        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         _lifetime.Cancel();
         _hooks?.Dispose();
+        _spotlight?.Dispose();
+        _toast.Dispose();
+        _activeMenu?.Dispose();
+        _appCatalog.Dispose();
         if (_parked != null) RestoreParkedPlacements(_parked);
         _poll.Stop(); _positionTimer.Stop();
         _animation.Stop();
@@ -983,5 +1244,6 @@ internal sealed class DockForm : Form
     {
         if (disposing && _appbar != null) CleanupResources();
         base.Dispose(disposing);
+        if (disposing) { _trayIcon?.Dispose(); _bodyFont.Dispose(); _menuFont.Dispose(); }
     }
 }

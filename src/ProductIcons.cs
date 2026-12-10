@@ -46,9 +46,14 @@ internal static class ProductIcons
         {
             Native.SendMessageTimeout(window.Handle, 0x007F, new IntPtr(1), IntPtr.Zero, 2, 120, out var icon);
             if (icon == IntPtr.Zero) icon = Native.GetClassLongPtr(window.Handle, -14);
+            if (icon == IntPtr.Zero) icon = Native.GetClassLongPtr(window.Handle, -34);
             if (icon != IntPtr.Zero)
             {
-                var bitmap = TryLoad(() => Icon.FromHandle(icon).ToBitmap());
+                var bitmap = TryLoad(() =>
+                {
+                    using var borrowed = Icon.FromHandle(icon);
+                    return borrowed.ToBitmap();
+                });
                 if (bitmap != null) return bitmap;
             }
         }

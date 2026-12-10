@@ -7,6 +7,7 @@ internal sealed class SlotManagerForm : Form
     private readonly ListBox _list = new() { BorderStyle = BorderStyle.None, Dock = System.Windows.Forms.DockStyle.Fill, IntegralHeight = false };
     private readonly TextBox _name = new(), _process = new(), _path = new(), _appId = new(), _color = new();
     private readonly Button _up, _down, _delete, _add, _pick, _swatch;
+    private readonly Font _bodyFont = new(DockTheme.FontName, 9f);
     private readonly Dictionary<string, Bitmap> _icons = new();
     private readonly Dictionary<string, WindowInfo> _windows = new();
     private bool _loading;
@@ -22,7 +23,7 @@ internal sealed class SlotManagerForm : Form
         _apps = apps.Select(app => app.Copy()).ToList();
         _monitor = monitor;
         Text = "管理 AI 槽位";
-        Font = new Font(DockTheme.FontName, 9f);
+        Font = _bodyFont;
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(730, 375);
@@ -78,8 +79,6 @@ internal sealed class SlotManagerForm : Form
         layout.Controls.Add(defaults, 0, 2);
         var actions = new FlowLayoutPanel { Dock = Fill, FlowDirection = FlowDirection.RightToLeft };
         var save = MakeButton("保存", SaveSlots);
-        save.BackColor = DockTheme.Blue;
-        save.ForeColor = Color.White;
         var cancel = MakeButton("取消", () => DialogResult = DialogResult.Cancel);
         actions.Controls.AddRange([save, cancel]);
         layout.Controls.Add(actions, 1, 2);
@@ -87,13 +86,24 @@ internal sealed class SlotManagerForm : Form
         AcceptButton = save;
         CancelButton = cancel;
         Reload(0);
+        DockTheme.Track(this, () =>
+        {
+            BackColor = DockTheme.Fog;
+            ForeColor = DockTheme.Ink;
+            DockTheme.StyleDialog(this);
+            save.BackColor = DockTheme.PrimaryButton;
+            save.ForeColor = Color.White;
+            save.FlatAppearance.MouseOverBackColor = DockTheme.PrimaryButton;
+            save.FlatAppearance.MouseDownBackColor = DockTheme.PrimaryButton;
+            if (Selected is { } app) _swatch.BackColor = SwatchColor(app);
+            DockTheme.ApplyNative(this);
+        });
     }
 
     private static Button MakeButton(string text, Action action)
     {
         var button = new Button { Text = text, AutoSize = true, Height = 30, FlatStyle = FlatStyle.Flat,
-            BackColor = Color.White, Margin = new Padding(3, 3, 4, 3), Padding = new Padding(5, 0, 5, 0) };
-        button.FlatAppearance.BorderColor = Color.FromArgb(218, 225, 238);
+            Margin = new Padding(3, 3, 4, 3), Padding = new Padding(5, 0, 5, 0) };
         button.Click += (_, _) => action();
         return button;
     }
@@ -226,7 +236,8 @@ internal sealed class SlotManagerForm : Form
     private static Color SwatchColor(AppProfile app)
     {
         var color = DockTheme.Accent(app);
-        return Color.FromArgb((color.R + 765) / 4, (color.G + 765) / 4, (color.B + 765) / 4);
+        var panel = DockTheme.Panel;
+        return Color.FromArgb((color.R + panel.R * 3) / 4, (color.G + panel.G * 3) / 4, (color.B + panel.B * 3) / 4);
     }
 
     private void PickColor()
@@ -254,5 +265,6 @@ internal sealed class SlotManagerForm : Form
     {
         if (disposing) foreach (var image in _icons.Values) image.Dispose();
         base.Dispose(disposing);
+        if (disposing) _bodyFont.Dispose();
     }
 }

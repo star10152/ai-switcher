@@ -46,6 +46,13 @@ internal sealed class DockSurface : Panel
         ResumeLayout(true);
     }
 
+    public void ApplyTheme()
+    {
+        BackColor = DockTheme.Fog;
+        foreach (Control control in Controls) control.BackColor = BackColor;
+        Invalidate(true);
+    }
+
     private static bool Wrap(float width, int count) => width < count * CardMin + ToolsWidth + 20;
     public static int LogicalHeight(float width, int count) => Wrap(width, count) ? 89 : 54;
 
@@ -84,8 +91,8 @@ internal sealed class DockSurface : Panel
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        using var line = new Pen(Color.FromArgb(225, 231, 240));
-        using var highlight = new Pen(Color.FromArgb(252, 253, 255));
+        using var line = new Pen(DockTheme.Divider);
+        using var highlight = new Pen(DockTheme.Highlight);
         e.Graphics.DrawLine(line, 0, 0, Width, 0);
         e.Graphics.DrawLine(highlight, 0, 1, Width, 1);
         if (_dividerHeight > 0) e.Graphics.DrawLine(line, _dividerX, _dividerTop, _dividerX, _dividerTop + _dividerHeight);

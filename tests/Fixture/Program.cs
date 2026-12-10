@@ -10,7 +10,8 @@ internal static class Program
         if (args[0] == "profiles") return CheckProfiles(args[1]);
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
-        if (args[0] == "core") return CoreChecks.Run(args[1], args[2], args.Length > 3 ? args[3] : null);
+        if (args[0] == "core") return CoreChecks.Run(args[1], args[2], args.ElementAtOrDefault(3), args.ElementAtOrDefault(4), args.ElementAtOrDefault(5));
+        if (args[0] == "catalog") return WindowCatalogFixture(args[1]);
         bool ai = args[0] == "ai";
         var forms = new List<Form>();
         var names = ai ? new[] { "AI Switcher Fixture A", "AI Switcher Fixture B", "AI Switcher Fixture C", "AI Switcher Fixture D", "AI Switcher Fixture E" } : new[] { "AI Switcher Work Fixture" };
@@ -31,6 +32,25 @@ internal static class Program
         using var context = new ApplicationContext();
         foreach (var form in forms) form.FormClosed += (_, _) => { if (forms.All(f => f.IsDisposed)) context.ExitThread(); };
         Application.Run(context);
+        return 0;
+    }
+
+    private static int WindowCatalogFixture(string output)
+    {
+        using var visible = new Form { Text = "微信 · Fixture", Icon = SystemIcons.Information, Width = 400, Height = 240 };
+        using var minimized = new Form { Text = "计算器 · Fixture", WindowState = FormWindowState.Minimized };
+        using var tool = new Form { Text = "Fixture 工具浮窗", FormBorderStyle = FormBorderStyle.FixedToolWindow };
+        using var owned = new Form { Text = "Fixture 附属窗口" };
+        using var hidden = new Form { Text = "Fixture 隐藏窗口" };
+        using var untitled = new Form();
+        visible.Show();
+        minimized.Show();
+        tool.Show();
+        owned.Show(visible);
+        untitled.Show();
+        File.WriteAllText(output, JsonSerializer.Serialize(new[] { visible, minimized, tool, owned, hidden, untitled }
+            .Select(form => form.Handle.ToInt64())));
+        Application.Run(visible);
         return 0;
     }
 

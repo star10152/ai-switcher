@@ -1,4 +1,4 @@
-param([switch]$SkipBuild, [switch]$CoreOnly, [switch]$UpdatePreview, [switch]$Offline)
+﻿param([switch]$SkipBuild, [switch]$CoreOnly, [switch]$UpdatePreview, [switch]$Offline)
 $ErrorActionPreference = 'Stop'
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -136,7 +136,11 @@ try {
     $aiCoreResultPath = Join-Path $aiOutput 'core.json'
     $aiCoreData = Join-Path $aiOutput 'core-data'
     $aiCoreArgs = @('core', ('"' + $aiCoreResultPath + '"'), ('"' + $aiCoreData + '"'))
-    if ($UpdatePreview) { $aiCoreArgs += ('"' + (Join-Path $aiRoot 'docs\toolbar-preview.png') + '"') }
+    if ($UpdatePreview) {
+        $aiCoreArgs += ('"' + (Join-Path $aiRoot 'release\toolbar-preview.png') + '"')
+        $aiCoreArgs += ('"' + (Join-Path $aiRoot 'release\spotlight-preview.png') + '"')
+        $aiCoreArgs += ('"' + (Join-Path $aiRoot 'release\toolbar-dark-preview.png') + '"')
+    }
     $aiCoreCheck = Start-Process -FilePath $aiFixture -ArgumentList $aiCoreArgs -WindowStyle Hidden -Wait -PassThru
     if (-not (Test-Path -LiteralPath $aiCoreResultPath)) { throw "Core fixture did not produce results (exit code $($aiCoreCheck.ExitCode))." }
     foreach ($aiResult in (Get-Content -LiteralPath $aiCoreResultPath -Raw -Encoding UTF8 | ConvertFrom-Json)) {
@@ -169,7 +173,7 @@ try {
     $aiUpgraded = Get-Content -LiteralPath $aiSettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-That ($aiUpgraded.Version -eq 2 -and ($aiUpgraded.Apps.Id -join ',') -eq ($aiIds -join ',')) 'Migrates the four legacy slots to the five current slots'
     Assert-That ($aiUpgraded.MonitorDevice -eq $aiLegacyMonitor -and $aiUpgraded.AiHeightPercent -eq 60 -and $aiUpgraded.UseShiftModifier -and $aiUpgraded.EnableMacroKeys) 'Preserves display, height and shortcut preferences'
-    Assert-That ($aiUpgraded.Apps[3].AppUserModelId -eq 'electron.app.Claude' -and [string]::IsNullOrEmpty($aiUpgraded.Apps[3].Executable)) 'Replaces the obsolete packaged Claude launch target'
+    Assert-That ($aiUpgraded.Apps[3].AppUserModelId -eq 'electron.app.Claude' -and $aiUpgraded.Apps[3].Executable -eq '') 'Replaces the obsolete packaged Claude launch target'
     Invoke-Command 'exit'
     if (-not $aiAppProcess.WaitForExit(5000)) { throw 'Migration instance did not exit' }
 
@@ -185,7 +189,7 @@ try {
     [void][SwitcherTestNative]::ShowWindowAsync([IntPtr]$aiWork.Handle,5)
     $aiNames = @('Antigravity','ChatGPT','Muse','Claude','DeepSeek')
     $aiProfiles = for ($aiI=0; $aiI -lt $aiIds.Count; $aiI++) { @{ Id=$aiIds[$aiI]; Name=$aiNames[$aiI]; ProcessName='AISwitcherFixtureAI'; Executable=$aiFixture; AppUserModelId=''; PreferredTitle=$aiFixtures[$aiI].Text } }
-    Write-Json $aiSettingsFile @{Version=2; AiHeightPercent=50; MonitorDevice=''; UseShiftModifier=$false; EnableMacroKeys=$true; Apps=$aiProfiles}
+    Write-Json $aiSettingsFile @{Version=2; AiHeightPercent=50; MonitorDevice=''; UseShiftModifier=$false; EnableMacroKeys=$true; ThemeMode='light'; Apps=$aiProfiles}
     $aiAppProcess = Start-Process -FilePath $aiExe -ArgumentList @('--data-dir', ('"' + $aiData + '"')) -WindowStyle Hidden -PassThru
     Wait-Until { $aiS=Read-State; $aiS.ProcessId -eq $aiAppProcess.Id -and $aiS.ReservationVerified } 'appbar work-area reservation'
     $aiState = Read-State

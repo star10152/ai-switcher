@@ -1,10 +1,37 @@
 # AI 切换台 2.0
 
 适用于左横屏工作、右竖屏使用 AI 的 Windows 桌面。先按下文从源码构建，再双击 `release/AI切换台.exe` 启动，需要 .NET 9 Windows Desktop Runtime x64。首次启动默认选择最靠右的副屏竖屏，在 Windows 任务栏上方通过 AppBar 预留空间，AI 单窗放在剩余工作区的下半区。
+已编译的可执行文件见 [Releases](https://github.com/star10152/ai-switcher/releases)。
 
 ![AI 切换台 2.0 与五个示例槽位](docs/toolbar-preview.png)
 
 1440 逻辑像素预览从左到右展示淡蓝工作中、红色失败、暖黄待确认、绿色已完成和无光晕空闲卡片。默认五槽位在 1000 逻辑像素仍排成一行。槽位较多或可用宽度更窄时，工具按钮移到第二行。
+
+## Spotlight 搜索与快捷命令
+
+- 按 `Win + 空格` 在鼠标所在屏幕打开或收起 Spotlight。再次打开会全选上次输入。可以搜索中文、全拼、拼音首字母和英文缩写，例如 `wx` 或 `weixin` 找微信、`jsq` 找计算器、`wyy` 找网易云音乐、`jt` 找截图工具、`sz` 找设置、`vsc` 找 Visual Studio Code。
+- 每次打开会加入当前桌面的应用窗口，支持按标题或进程名查找。「窗口 · 进程名」标记已有窗口，按 `Enter` 或单击可切换并恢复最小化窗口。AI 槽位窗口沿用切换条的归位与激活。
+- 输入 `1280*0.85`、`2^10`、`sqrt(144)` 或 `（100＋25）×4`，第一行即显示结果。按 `Enter` 或单击结果即可复制数值，切换条或托盘会确认。`360` 等纯数字仍用于搜索。支持余数 `%`、常用函数及常量 `pi`、`e`，三角函数使用弧度，`log` 是常用对数，`ln` 是自然对数。
+- 输入 `g 关键词`、`gh 关键词` 或 `bd 关键词`，首行分别显示 Google、GitHub 或百度搜索。前缀忽略大小写，按 `Enter` 或单击用默认浏览器打开。只输入前缀时仍按普通关键词搜索。
+- 设置 `•••` 或托盘菜单的「工作目录…」可添加或移除工作根目录。索引只扫描根目录下的一级子目录，跳过隐藏目录及 `node_modules`、`bin`、`obj` 等。改动会自动保存并后台刷新。
+- 工作目录支持全拼、拼音首字母和英文模糊搜索。选择「工作目录」结果，按 `Enter` 或单击在资源管理器中打开。`Ctrl+Enter` 在该目录启动 Windows Terminal，未安装时使用 PowerShell。
+- 空白时按 `↓` 展开最近使用的应用和工作目录。用 `↑`、`↓`、`Tab` 或 `Shift+Tab` 选择。对有实体路径的应用，`Ctrl+Enter` 会在资源管理器中定位文件。按 `Esc` 或点击窗外可收起。
+- 切换条和托盘设置提供「打开 Spotlight」和「刷新应用和工作目录索引」。取消勾选「Win + 空格 Spotlight」可恢复 Windows 输入法切换快捷键。应用与目录使用记录保存在 `%LOCALAPPDATA%\AISwitcher\spotlight-usage.json`。
+
+输入完整系统命令或别名，按 `Enter` 或单击执行。
+
+| 命令 | 别名示例 | 操作 |
+| --- | --- | --- |
+| `lock` | 锁屏、`sp`、`suoping` | 锁定工作站 |
+| `sleep` | 睡眠、休眠、`xm`、`shuimian` | 进入睡眠 |
+| `ip` | 本机ip、ip地址、`benjiip` | 显示当前 IPv4，选中后复制 |
+| `env` | 环境变量、`hjbl`、`huanjingbianliang` | 打开环境变量编辑窗口 |
+| `hosts` | `host` | 在资源管理器中定位 hosts 文件 |
+| `settings` | `set`、系统设置、`xtsz`、`xitongshezhi` | 打开 Windows 设置 |
+
+![浅色和深色 Spotlight 的网页搜索、系统命令、IP 复制和工作目录](docs/spotlight-preview.png)
+
+两种主题均用地球、终端和文件夹图标区分三类结果。IP 行显示复制提示，选中目录时底部显示打开文件夹与启动终端的快捷键。
 
 ## 切换和盯盘
 
@@ -34,6 +61,7 @@
 
 | 默认快捷键 | 功能 |
 | --- | --- |
+| Win + 空格 | 打开／收起 Spotlight |
 | Ctrl + Alt + 1～5 | 切换到对应槽位 |
 | Ctrl + Alt + 6 | 返回工作 |
 | Ctrl + Alt + 7 | 上一个 AI |
